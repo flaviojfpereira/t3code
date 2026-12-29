@@ -10,6 +10,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import * as Dialog from "../../components/ui/Dialog";
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import { type EnvironmentId, CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
@@ -219,6 +220,8 @@ type NewTaskFlowContextValue = {
     metadata: TurnCommandMetadata,
     options?: {
       readonly currentCheckoutBranch?: string | null;
+      readonly openingInstruction?: string;
+      readonly toolOverrides?: ThreadToolOverrides;
     },
   ) => QueuedThreadMessage | null;
   readonly setPrompt: (value: string) => void;
@@ -824,7 +827,11 @@ export function NewTaskFlowProvider(
 
   const buildPendingTaskMessage = (
     metadata: TurnCommandMetadata,
-    options?: { readonly currentCheckoutBranch?: string | null },
+    options?: {
+      readonly currentCheckoutBranch?: string | null;
+      readonly openingInstruction?: string;
+      readonly toolOverrides?: ThreadToolOverrides;
+    },
   ): QueuedThreadMessage | null => {
     if (!selectedProject || !selectedProjectDraftKey) {
       return null;
@@ -875,6 +882,10 @@ export function NewTaskFlowProvider(
         ...(mode === "worktree" && workspaceSelection?.pullRequestReference
           ? { pullRequestReference: workspaceSelection.pullRequestReference }
           : {}),
+        ...(options?.openingInstruction !== undefined
+          ? { openingInstruction: options.openingInstruction }
+          : {}),
+        ...(options?.toolOverrides !== undefined ? { toolOverrides: options.toolOverrides } : {}),
         // Queued local tasks use drain-time checkout; snapshot branches only for immediate sends or explicit choices.
         branch: resolveProjectThreadCreationBranch({
           workspaceMode: mode,

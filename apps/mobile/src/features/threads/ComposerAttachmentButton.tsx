@@ -15,6 +15,11 @@ const MEDIA_MENU_ACTIONS: MenuAction[] = [
 ];
 const FILES_MENU_ACTION: MenuAction = { id: "files", title: msg("Choose Files"), image: "folder" };
 const SECRET_MENU_ACTION: MenuAction = { id: "secret", title: msg("Add Secret"), image: "lock" };
+const PROFILE_MENU_ACTION: MenuAction = {
+  id: "profile",
+  title: msg("Profile"),
+  image: "slider.horizontal.3",
+};
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -25,6 +30,8 @@ export function ComposerAttachmentButton(props: {
   readonly onPickFiles?: () => Promise<void>;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
+  /** Present on a fresh project thread on a compatible host; opens the profile picker. */
+  readonly onOpenProfile?: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -53,6 +60,7 @@ export function ComposerAttachmentButton(props: {
     ...MEDIA_MENU_ACTIONS,
     ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ACTION] : []),
+    ...(props.onOpenProfile ? [PROFILE_MENU_ACTION] : []),
   ];
 
   return (
@@ -82,6 +90,8 @@ export function ComposerAttachmentButton(props: {
               void props.onPickFiles?.();
             } else if (nativeEvent.event === "secret") {
               props.onAddSecret?.();
+            } else if (nativeEvent.event === "profile") {
+              props.onOpenProfile?.();
             }
           }}
         >

@@ -666,6 +666,8 @@ export const Composer = memo(function Composer(props: {
   readonly onFocusChange?: (focused: boolean) => void;
   /** Runs on each edit of the message. */
   readonly onEdit?: () => void;
+  /** Present on a fresh project thread on a compatible host; opens the profile picker. */
+  readonly onOpenProfile?: () => void;
   /** An existing thread's run: Stop, Resume, the send-mode menu and approvals a send declines. */
   readonly run?: {
     readonly controls: ThreadRunControls;
@@ -1830,6 +1832,7 @@ export const Composer = memo(function Composer(props: {
       enabled={editable}
       supportsFiles={supportsFiles}
       {...(canAddSecret ? { onAddSecret: addSecret } : {})}
+      {...(props.onOpenProfile ? { onOpenProfile: props.onOpenProfile } : {})}
       onPick={(source) =>
         void pickDraftAttachments({
           key: draftKey,

@@ -94,7 +94,9 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings as ServerSettingsValues,
 } from "@t3tools/contracts/settings";
+import { hasThreadToolOverrides, normalizeThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { validateServerThreadToolOverrides } from "./resolveAgentTools.ts";
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
@@ -370,6 +372,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
+    ...(task.toolOverrides === undefined ? {} : { toolOverrides: task.toolOverrides }),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus:
@@ -3066,6 +3069,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+        ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
         createdBy: "agent",
         creationSource: "mcp",
         ...(createdFrom === undefined ? {} : { createdFrom }),
@@ -3184,6 +3188,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+          ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
@@ -3650,6 +3655,24 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      if (!isRetryOfAcceptedDelegation && hasThreadToolOverrides(parent.thread.toolOverrides)) {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError((cause) => failure("orchestration_error", errorMessage(cause))),
+        );
+        const violation = yield* validateServerThreadToolOverrides({
+          overrides: parent.thread.toolOverrides,
+          settings,
+          managedPolicy: serverSettings.managedPolicy,
+          projectId: parent.thread.projectId,
+          instanceId: target.modelSelection.instanceId,
+          registry: providerRegistry,
+          cwd: input.isolation === "worktree" ? undefined : yield* parentWorkspaceCwd(parent),
+          preparingWorktree: input.isolation === "worktree",
+        });
+        if (violation !== undefined) {
+          return yield* failure("invalid_request", violation);
+        }
+      }
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
@@ -4095,6 +4118,28 @@ const make = Effect.gen(function* () {
               const modelSelection =
                 target?.modelSelection ??
                 (yield* loadThreadRecords(threadId, [])).thread.modelSelection;
+              const effectiveToolOverrides = normalizeThreadToolOverrides(
+                request.toolOverrides !== undefined
+                  ? request.toolOverrides
+                  : parent.thread.toolOverrides,
+              );
+              if (!isRetryOfAcceptedCreation && hasThreadToolOverrides(effectiveToolOverrides)) {
+                const settings = yield* serverSettings.getSettings.pipe(
+                  Effect.mapError((cause) => failure("orchestration_error", errorMessage(cause))),
+                );
+                const violation = yield* validateServerThreadToolOverrides({
+                  overrides: effectiveToolOverrides,
+                  settings,
+                  managedPolicy: serverSettings.managedPolicy,
+                  projectId: parent.thread.projectId,
+                  instanceId: modelSelection.instanceId,
+                  registry: providerRegistry,
+                  cwd,
+                });
+                if (violation !== undefined) {
+                  return yield* failure("invalid_request", violation);
+                }
+              }
               const title = threadTitle({
                 parentTitle: parent.thread.title,
                 prompt: request.prompt,
@@ -4129,9 +4174,9 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
-                  ...(parent.thread.toolOverrides === undefined
+                  ...(effectiveToolOverrides === undefined
                     ? {}
-                    : { toolOverrides: parent.thread.toolOverrides }),
+                    : { toolOverrides: effectiveToolOverrides }),
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),

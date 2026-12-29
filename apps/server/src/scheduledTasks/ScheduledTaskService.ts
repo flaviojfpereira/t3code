@@ -1,3 +1,4 @@
+import { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   CommandId,
   MessageId,
@@ -48,6 +49,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { hasThreadToolOverrides, normalizeThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -249,6 +251,9 @@ const decodeCreatedFromJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeToolOverridesJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ThreadToolOverrides),
+);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -283,6 +288,7 @@ interface ScheduledTaskRow {
   readonly model_selection_json: string;
   readonly runtime_mode: string;
   readonly interaction_mode: string;
+  readonly tool_overrides_json: string | null;
   readonly created_by: string;
   readonly creation_source: string;
   readonly created_from_json: string | null;
@@ -515,6 +521,9 @@ const decodeRow = Effect.fnUntraced(
       modelSelection,
       runtimeMode: row.runtime_mode,
       interactionMode: row.interaction_mode,
+      ...(row.tool_overrides_json === null
+        ? {}
+        : { toolOverrides: yield* decodeToolOverridesJson(row.tool_overrides_json) }),
       createdBy: row.created_by,
       creationSource: row.creation_source,
       ...(row.created_from_json === null
@@ -670,6 +679,7 @@ export const layer = Layer.effect(
         model_selection_json,
         runtime_mode,
         interaction_mode,
+        tool_overrides_json,
         created_by,
         creation_source,
         created_from_json,
@@ -717,6 +727,7 @@ export const layer = Layer.effect(
         model_selection_json,
         runtime_mode,
         interaction_mode,
+        tool_overrides_json,
         created_by,
         creation_source,
         created_from_json,
@@ -827,6 +838,7 @@ export const layer = Layer.effect(
           model_selection_json,
           runtime_mode,
           interaction_mode,
+          tool_overrides_json,
           created_by,
           creation_source,
           created_from_json,
@@ -855,6 +867,7 @@ export const layer = Layer.effect(
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
           ${task.interactionMode},
+          ${task.toolOverrides === undefined ? null : JSON.stringify(task.toolOverrides)},
           ${task.createdBy},
           ${task.creationSource},
           ${task.createdFrom === undefined ? null : JSON.stringify(task.createdFrom)},
@@ -890,6 +903,7 @@ export const layer = Layer.effect(
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
+          tool_overrides_json = excluded.tool_overrides_json,
           gate_script = excluded.gate_script,
           updated_at = excluded.updated_at,
           -- Keep a next_run_at that a finishing run moved during this save, unless
@@ -1900,6 +1914,9 @@ export const layer = Layer.effect(
                       modelSelection: active.modelSelection,
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
+                      ...(active.toolOverrides === undefined
+                        ? {}
+                        : { toolOverrides: active.toolOverrides }),
                       workspaceStrategy,
                       initialMessage: {
                         messageId,
@@ -2634,6 +2651,29 @@ export const layer = Layer.effect(
       }
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const toolOverrides =
+        input.toolOverrides === undefined
+          ? existingTask?.toolOverrides
+          : input.toolOverrides === null
+            ? undefined
+            : normalizeThreadToolOverrides(input.toolOverrides);
+      if (hasThreadToolOverrides(toolOverrides) && threadMode !== "new_thread") {
+        return yield* taskError(
+          "Tool overrides can only be set on scheduled tasks that start a new thread for each run.",
+          { taskId: id },
+        );
+      }
+      if (
+        toolOverrides &&
+        existingTask &&
+        existingTask.projectId !== input.projectId &&
+        input.toolOverrides === undefined
+      ) {
+        return yield* taskError(
+          "Clear or replace tool switches before moving the task to another project.",
+          { taskId: id },
+        );
+      }
       const { createdFrom } = existingTask ?? initial ?? input;
       const task: ScheduledTask = {
         id,
@@ -2650,6 +2690,7 @@ export const layer = Layer.effect(
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
+        ...(toolOverrides === undefined ? {} : { toolOverrides }),
         createdBy: existingTask?.createdBy ?? initial?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
         ...(createdFrom === undefined ? {} : { createdFrom }),

@@ -84,12 +84,15 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  SlidersHorizontalIcon,
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
 } from "lucide-react";
+import { isHostCompatibleForThreadProfiles } from "@t3tools/client-runtime/thread-profiles";
 import { openThreadFind } from "./chat/threadFindStore";
+import { requestOpenThreadProfileDialog } from "../threadProfileStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -1579,6 +1582,29 @@ function OpenCommandPaletteDialog(props: {
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems }],
+    });
+  }
+
+  if (
+    paletteRouteTarget?.kind === "draft" &&
+    activeDraftThread != null &&
+    activeDraftThread.projectId !== null &&
+    readEnvironmentScope(activeDraftThread.environmentId, AuthOrchestrationOperateScope) &&
+    activeCopyProject?.isScratch !== true &&
+    isHostCompatibleForThreadProfiles(
+      serverConfigs.get(activeDraftThread.environmentId)?.environment.capabilities,
+    )
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:choose-thread-profile",
+      searchTerms: ["thread profile", "profile", "experiment", "tools", "mcp", "skills", "brief"],
+      title: gt`Choose thread profile`,
+      description: gt`Set an opening instruction and tool overrides for this new thread`,
+      icon: <SlidersHorizontalIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        requestOpenThreadProfileDialog();
+      },
     });
   }
 

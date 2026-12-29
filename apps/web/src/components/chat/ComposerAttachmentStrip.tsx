@@ -17,6 +17,7 @@ import {
   KeyRoundIcon,
   PaperclipIcon,
   PlayIcon,
+  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
@@ -858,17 +859,20 @@ export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
   onAddSecret,
+  onOpenProfile,
 }: {
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat; the button then opens a menu. */
   readonly onAddSecret?: (() => void) | undefined;
+  /** Present on a fresh project thread on a compatible host; opens the profile picker. */
+  readonly onOpenProfile?: (() => void) | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined && onAddSecret === undefined) {
+  if (onPickFolder === undefined && onAddSecret === undefined && onOpenProfile === undefined) {
     return (
       <SharedTooltipTrigger
         render={
@@ -892,11 +896,13 @@ export function ComposerAttachButton({
     );
   }
   const label =
-    onAddSecret === undefined
-      ? gt`Attach files or a folder`
-      : onPickFolder === undefined
-        ? gt`Attach files or a secret`
-        : gt`Attach`;
+    onOpenProfile !== undefined
+      ? gt`Composer menu`
+      : onAddSecret === undefined
+        ? gt`Attach files or a folder`
+        : onPickFolder === undefined
+          ? gt`Attach files or a secret`
+          : gt`Attach`;
   return (
     <Menu>
       <SharedTooltipTrigger
@@ -926,6 +932,12 @@ export function ComposerAttachButton({
             <T context="attach menu item, opens a dialog to add an API key or password to the message">
               Secret…
             </T>
+          </MenuItem>
+        ) : null}
+        {onOpenProfile ? (
+          <MenuItem onClick={onOpenProfile}>
+            <SlidersHorizontalIcon />
+            <T context="composer menu item, opens the thread profile picker">Profile</T>
           </MenuItem>
         ) : null}
       </MenuPopup>

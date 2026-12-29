@@ -11,6 +11,8 @@ import {
   shouldRetryThreadOutboxDelivery,
   threadOutboxRetryDelayMs,
 } from "@t3tools/client-runtime/state/thread-outbox";
+import { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { composeThreadProfileMessage } from "@t3tools/client-runtime/thread-profiles";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
@@ -86,6 +88,8 @@ const QueuedNewChat = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   /** The group the thread starts in, under the group's name when it is sent. */
   group: Schema.optional(ThreadGroup),
+  openingInstruction: Schema.optional(Schema.String),
+  toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Context chips the first message carries, such as the pull request it is about. */
   context: Schema.optional(OrchestrationMessageContext),
   createdAt: Schema.String,
@@ -382,7 +386,10 @@ async function deliver(chat: QueuedNewChat) {
           message: {
             messageId: chat.messageId,
             role: "user",
-            text: restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
+            text: composeThreadProfileMessage(
+              chat.openingInstruction,
+              restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
+            ),
             attachments: uploaded.references,
             ...(chat.context ? { context: chat.context } : {}),
           },
@@ -397,6 +404,7 @@ async function deliver(chat: QueuedNewChat) {
               modelSelection: chat.modelSelection,
               runtimeMode: chat.runtimeMode,
               interactionMode: chat.interactionMode,
+              ...(chat.toolOverrides === undefined ? {} : { toolOverrides: chat.toolOverrides }),
               branch: workspace.branch,
               worktreePath: workspace.worktreePath,
               createdAt: chat.createdAt,

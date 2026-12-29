@@ -588,6 +588,9 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      // Explicit switches replace inheritance; omitted inherits local caller's copy (linked callers have no caller thread here).
+      const effectiveToolOverrides =
+        input.toolOverrides !== undefined ? input.toolOverrides : caller?.toolOverrides;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -599,8 +602,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
-        // A worker gets its caller's tools as they are now; later changes stay with the caller.
-        ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+        ...(effectiveToolOverrides === undefined ? {} : { toolOverrides: effectiveToolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
         // A blank message is no message: clients that fill every optional field send "".
         ...(!input.message?.trim() && attachments.length === 0
@@ -636,7 +638,10 @@ const launchesThread = McpToolAccess.startsThreads(
               message: error.message,
             });
           }
-          if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+          if (
+            error._tag === "ThreadManagementProviderInstanceDisabledError" ||
+            error._tag === "ThreadLaunchToolOverridesError"
+          ) {
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.message,

@@ -2,6 +2,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { rememberModelOptions } from "@t3tools/client-runtime/model-option-memory";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   CommandId,
   EnvironmentId,
@@ -448,6 +449,8 @@ export async function startNewChat(input: {
   readonly isGitRepo: boolean | null;
   /** A non-Git project folder whose tracked Git repositories can still get a worktree. */
   readonly tracksGitRepositories: boolean;
+  readonly openingInstruction?: string | undefined;
+  readonly toolOverrides?: ThreadToolOverrides | undefined;
 }): Promise<
   | { readonly failure: string; readonly discardDraft?: boolean }
   | { readonly failure: null; readonly queued: boolean }
@@ -505,6 +508,10 @@ export async function startNewChat(input: {
       ? { pullRequestReference: draft.pullRequestReference }
       : {}),
     ...(draft.group ? { group: draft.group } : {}),
+    ...(input.openingInstruction !== undefined
+      ? { openingInstruction: input.openingInstruction }
+      : {}),
+    ...(input.toolOverrides !== undefined ? { toolOverrides: input.toolOverrides } : {}),
     attachments: input.attachments,
     title,
     modelSelection,

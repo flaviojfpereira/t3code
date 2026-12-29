@@ -3,7 +3,9 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { hasThreadToolOverrides, normalizeThreadToolOverrides } from "@t3tools/shared/agentTools";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { validateServerThreadToolOverrides } from "../mcp/resolveAgentTools.ts";
 import {
   CommandId,
   ProjectId,
@@ -289,6 +291,15 @@ export class ThreadLaunchRepositoryUnusableError extends Schema.TaggedError<Thre
   }
 }
 
+export class ThreadLaunchToolOverridesError extends Schema.TaggedError<ThreadLaunchToolOverridesError>()(
+  "ThreadLaunchToolOverridesError",
+  {
+    commandId: CommandId,
+    projectId: ProjectId,
+    message: Schema.String,
+  },
+) {}
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -296,7 +307,9 @@ export class ThreadLaunchService extends Context.Service<
       input: ThreadLaunchInput,
     ) => Effect.Effect<
       ThreadLaunchResult,
-      ThreadLaunchError | ThreadManagement.ThreadManagementProviderInstanceDisabledError
+      | ThreadLaunchError
+      | ThreadLaunchToolOverridesError
+      | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
@@ -1338,6 +1351,25 @@ const make = Effect.gen(function* () {
       }
       // The agent must start on the branch name the thread will show.
       if (branchRename !== null) yield* Fiber.join(branchRename);
+      if (tracked) {
+        const { thread } = yield* threads
+          .getThreadRecords(threadId, [])
+          .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+        if (hasThreadToolOverrides(thread.toolOverrides)) {
+          const violation = yield* validateServerThreadToolOverrides({
+            overrides: thread.toolOverrides,
+            settings: yield* serverSettings.getSettings.pipe(
+              Effect.mapError(mapError(input, "release-run", threadId)),
+            ),
+            managedPolicy: serverSettings.managedPolicy,
+            projectId: thread.projectId,
+            instanceId: thread.modelSelection.instanceId,
+            registry: providerRegistry,
+            cwd: thread.worktreePath ?? project.workspaceRoot,
+          });
+          if (violation) return yield* mapError(input, "release-run", threadId)(violation);
+        }
+      }
       yield* setupTracker.markUncancellable(threadId);
       yield* setupTracker.stageStatus(threadId, "agent", "running");
       yield* Effect.gen(function* () {
@@ -1656,6 +1688,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         instanceId: input.modelSelection.instanceId,
       });
+      const normalizedToolOverrides = normalizeThreadToolOverrides(input.toolOverrides);
       // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
       const reusableLaunchReceipt =
         input.threadId === undefined &&
@@ -1712,6 +1745,43 @@ const make = Effect.gen(function* () {
       );
       const initialWorktreePath =
         workspaceStrategy.type === "existing_worktree" ? workspaceStrategy.worktreePath : null;
+      if (Option.isNone(launchReceipt) && hasThreadToolOverrides(normalizedToolOverrides)) {
+        const failOverrides = (message: string) =>
+          Effect.fail(
+            new ThreadLaunchToolOverridesError({
+              commandId: input.commandId,
+              projectId: input.projectId,
+              message,
+            }),
+          );
+        if (input.reuseExistingThread === true) {
+          return yield* failOverrides(
+            "Tool overrides can only be set when creating a new thread, not when reusing an existing thread.",
+          );
+        }
+        if (input.importedNativeThread !== undefined) {
+          return yield* failOverrides(
+            "Tool overrides cannot be set when resuming an imported session.",
+          );
+        }
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(mapError(input, "create-thread", input.threadId)),
+        );
+        const violation = yield* validateServerThreadToolOverrides({
+          overrides: normalizedToolOverrides,
+          settings,
+          managedPolicy: serverSettings.managedPolicy,
+          projectId: input.projectId,
+          instanceId: input.modelSelection.instanceId,
+          registry: providerRegistry,
+          cwd:
+            workspaceStrategy.type === "worktree"
+              ? undefined
+              : (initialWorktreePath ?? project.workspaceRoot),
+          preparingWorktree: workspaceStrategy.type === "worktree",
+        });
+        if (violation !== undefined) return yield* failOverrides(violation);
+      }
       const initialMessage =
         input.initialMessage === undefined
           ? undefined
@@ -1761,7 +1831,9 @@ const make = Effect.gen(function* () {
               ...(input.reviewPullRequest === undefined
                 ? {}
                 : { reviewPullRequest: input.reviewPullRequest }),
-              ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(normalizedToolOverrides === undefined
+                ? {}
+                : { toolOverrides: normalizedToolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
               ...(input.importedNativeThread === undefined
                 ? {}

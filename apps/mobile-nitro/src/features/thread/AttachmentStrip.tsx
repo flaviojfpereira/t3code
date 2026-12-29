@@ -47,8 +47,15 @@ const SECRET_MENU_ITEM = {
   on: false,
   systemImage: "lock",
 } as const;
+const PROFILE_MENU_ITEM = {
+  id: "profile",
+  title: msg("Profile"),
+  group: "",
+  on: false,
+  systemImage: "slider.horizontal.3",
+} as const;
 
-/** apps/mobile's ComposerAttachmentButton: Camera / Photo Library / Choose Files / Add Secret. */
+/** apps/mobile's ComposerAttachmentButton: Camera / Photo Library / Choose Files / Add Secret / Profile. */
 export function AttachButton(props: {
   readonly size: number;
   readonly enabled: boolean;
@@ -57,6 +64,8 @@ export function AttachButton(props: {
   readonly onPick: (source: "media" | "camera" | "files") => void;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
+  /** Present on a fresh project thread on a compatible host; opens the profile picker. */
+  readonly onOpenProfile?: () => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -64,6 +73,7 @@ export function AttachButton(props: {
     ...MEDIA_MENU,
     ...(props.supportsFiles ? [FILES_MENU_ITEM] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ITEM] : []),
+    ...(props.onOpenProfile ? [PROFILE_MENU_ITEM] : []),
   ];
   return (
     <View
@@ -87,6 +97,7 @@ export function AttachButton(props: {
           onSelect={(id) => {
             const item = items.find((candidate) => candidate.id === id);
             if (item?.id === "secret") props.onAddSecret?.();
+            else if (item?.id === "profile") props.onOpenProfile?.();
             else if (item !== undefined) props.onPick(item.id);
           }}
         />

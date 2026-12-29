@@ -106,9 +106,17 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveIdleCompaction } from "@t3tools/contracts/settings";
+import {
+  evaluateThreadProfile,
+  findThreadProfile,
+  isHostCompatibleForThreadProfiles,
+  type ThreadProfileContext,
+} from "@t3tools/client-runtime/thread-profiles";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
+import { ThreadProfileChipPreview, ThreadProfileDialog } from "./chat/ThreadProfileDialog";
+import { registerThreadProfileDialogOpener, useThreadProfileStore } from "../threadProfileStore";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import {
   cancelHeldComposerSend,
@@ -213,6 +221,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { isElectron } from "../env";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { formatAssistantCitationForComposer } from "../composer-logic";
@@ -522,6 +531,7 @@ const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
+const IDLE_TOOLS_LIST_ATOM = Atom.make(AsyncResult.initial<never, never>());
 const EMPTY_THREAD_CONTEXTS: ReadonlyArray<ThreadContextRecord> = [];
 const EMPTY_DEADLINES: ReadonlyArray<number> = [];
 
@@ -3063,6 +3073,69 @@ export default function ChatView(props: ChatViewProps) {
   });
   const freshSessionAvailable =
     activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const canUseThreadProfile =
+    canOperateThread &&
+    !activeProjectIsScratch &&
+    isLocalDraftThread &&
+    activeProject !== null &&
+    isHostCompatibleForThreadProfiles(serverConfig?.environment.capabilities);
+  const storedThreadProfiles = useThreadProfileStore((state) => state.profiles);
+  const selectedProfileIdForDraft = useThreadProfileStore(
+    (state) => state.selectedProfileIdByDraftKey[routeThreadKey] ?? null,
+  );
+  const selectProfileForDraft = useThreadProfileStore((state) => state.selectProfileForDraft);
+  const activeThreadProfile =
+    isLocalDraftThread && activeProject !== null
+      ? findThreadProfile(
+          storedThreadProfiles,
+          environmentId,
+          activeProject.id,
+          selectedProfileIdForDraft,
+        )
+      : null;
+  const shouldLoadProfileTools =
+    isLocalDraftThread &&
+    activeProject !== null &&
+    (profileDialogOpen || activeThreadProfile !== null);
+  const profileToolsResult = useAtomValue(
+    shouldLoadProfileTools && activeProject !== null
+      ? serverEnvironment.toolsList({
+          environmentId,
+          input: { projectId: activeProject.id },
+        })
+      : IDLE_TOOLS_LIST_ATOM,
+  );
+  const profileToolsList = AsyncResult.isSuccess(profileToolsResult)
+    ? profileToolsResult.value
+    : undefined;
+  const profileToolsLoading =
+    shouldLoadProfileTools &&
+    (AsyncResult.isInitial(profileToolsResult) || profileToolsResult.waiting);
+  const threadProfileContext: ThreadProfileContext = {
+    resolve: messages,
+    toolsList: profileToolsList,
+    settings: serverConfig?.settings,
+    managedPolicy: serverConfig?.managedPolicy,
+    provider: activeProviderStatus,
+    hostCapabilities: serverConfig?.environment.capabilities,
+  };
+  const evaluatedThreadProfile =
+    activeThreadProfile !== null
+      ? evaluateThreadProfile(activeThreadProfile, threadProfileContext)
+      : null;
+  const openThreadProfileDialogStable = useStableCallback(() => {
+    if (!canUseThreadProfile) return;
+    setProfileDialogOpen(true);
+  });
+  const clearActiveThreadProfileStable = useStableCallback(() => {
+    selectProfileForDraft(routeThreadKey, null);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register the active draft with the command palette.
+  useEffect(() => {
+    if (!canUseThreadProfile) return;
+    return registerThreadProfileDialogOpener(openThreadProfileDialogStable);
+  }, [canUseThreadProfile, openThreadProfileDialogStable]);
   const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
   const freshSessionPending = freshSessionAvailable && freshSessionArmed;
   const pendingHandoffSelection =
@@ -3713,6 +3786,10 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
+    threadProfile: activeThreadProfile,
+    evaluatedThreadProfile,
+    threadProfileContext,
+    clearThreadProfile: clearActiveThreadProfileStable,
     onForkLatest,
     resumeCompactionTokens,
     usageLimitsKey,
@@ -4626,6 +4703,20 @@ export default function ChatView(props: ChatViewProps) {
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }
+                                onOpenProfile={
+                                  canUseThreadProfile ? openThreadProfileDialogStable : undefined
+                                }
+                                profileSlot={
+                                  activeThreadProfile !== null &&
+                                  evaluatedThreadProfile !== null ? (
+                                    <ThreadProfileChipPreview
+                                      profile={activeThreadProfile}
+                                      evaluated={evaluatedThreadProfile}
+                                      onOpenPicker={openThreadProfileDialogStable}
+                                      onClear={clearActiveThreadProfileStable}
+                                    />
+                                  ) : undefined
+                                }
                                 onUsageLimitsCommand={
                                   usageLimitsOffered && usageLimitsKey !== null
                                     ? openUsageLimits
@@ -4816,6 +4907,20 @@ export default function ChatView(props: ChatViewProps) {
               </div>
             </div>
 
+            {canUseThreadProfile && activeProject !== null ? (
+              <ThreadProfileDialog
+                key={routeThreadKey}
+                open={profileDialogOpen}
+                onOpenChange={setProfileDialogOpen}
+                environmentId={environmentId}
+                projectId={activeProject.id}
+                projectName={activeProject.title}
+                selectedProfileId={activeThreadProfile?.id ?? null}
+                onSelectProfile={(profileId) => selectProfileForDraft(routeThreadKey, profileId)}
+                context={threadProfileContext}
+                toolsLoading={profileToolsLoading}
+              />
+            ) : null}
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser ? (
               <PreviewSessionSync threadRef={activeThreadRef} />
             ) : null}

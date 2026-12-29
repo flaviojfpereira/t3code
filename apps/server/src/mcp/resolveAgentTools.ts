@@ -7,16 +7,22 @@ import {
   mcpServerTransportSummary,
 } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import { isProviderWorkspaceSnapshotCurrent, type ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   applyThreadToolOverrides,
+  hasThreadToolOverrides,
   isSkillDisabled,
   isT3McpServer,
   mcpServerStartsEagerly,
+  threadToolRestriction,
 } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
+import type * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
@@ -29,10 +35,12 @@ export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
+  managedPolicy?: ManagedPolicySummary,
 ): McpProviderSessionTools {
   const effective = applyThreadToolOverrides(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
+    managedPolicy,
   );
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
@@ -82,12 +90,13 @@ export function listAgentTools(input: {
   readonly settings: ServerSettings;
   readonly projectId: ProjectId | null;
   readonly overrides: ThreadToolOverrides | undefined;
+  readonly managedPolicy?: ManagedPolicySummary | undefined;
   readonly providers: ReadonlyArray<ServerProvider>;
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
 }): AgentToolsList {
   const project = resolveProjectSettings(input.settings, input.projectId).settings;
-  const effective = applyThreadToolOverrides(project, input.overrides);
+  const effective = applyThreadToolOverrides(project, input.overrides, input.managedPolicy);
   const projectEntries =
     input.projectId === null
       ? undefined
@@ -133,3 +142,58 @@ export function listAgentTools(input: {
       .toSorted(byName),
   };
 }
+
+export const validateServerThreadToolOverrides = Effect.fn("validateServerThreadToolOverrides")(
+  function* (input: {
+    readonly overrides: ThreadToolOverrides | undefined;
+    readonly settings: ServerSettings;
+    readonly managedPolicy: ManagedPolicySummary | undefined;
+    readonly projectId: ProjectId;
+    readonly instanceId: ProviderInstanceId;
+    readonly registry: ProviderRegistry.ProviderRegistry["Service"];
+    readonly cwd: string | undefined;
+    readonly preparingWorktree?: boolean;
+  }) {
+    const { overrides, settings, projectId, instanceId, registry, managedPolicy, cwd } = input;
+    if (!hasThreadToolOverrides(overrides)) return undefined;
+    const checkSkills = Object.keys(overrides?.skills ?? {}).length > 0;
+    const providers =
+      checkSkills && cwd
+        ? yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd })
+        : yield* registry.getProviders;
+    const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+    if (!provider?.enabled) return `Provider "${instanceId}" is unavailable for tool overrides.`;
+    if (checkSkills && !input.preparingWorktree) {
+      const snapshot = provider.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
+      if (
+        !snapshot ||
+        snapshot.fallbackCwd ||
+        snapshot.slashCommandsPending ||
+        !isProviderWorkspaceSnapshotCurrent(snapshot, yield* Clock.currentTimeMillis)
+      ) {
+        return "Could not verify skills in the selected checkout.";
+      }
+    }
+    const tools = listAgentTools({
+      settings,
+      projectId,
+      overrides: undefined,
+      providers: [provider],
+      cwd,
+    });
+    for (const kind of ["mcpServer", "skill"] as const) {
+      const switches = kind === "skill" ? overrides?.skills : overrides?.mcpServers;
+      const seen = new Set<string>();
+      for (const name of Object.keys(switches ?? {})) {
+        if (kind === "skill" && seen.has(name.toLowerCase())) return `Duplicate skill "${name}".`;
+        seen.add(name.toLowerCase());
+        const reason = threadToolRestriction(kind, name, tools, settings, provider, managedPolicy);
+        // A new worktree's skills are known only after checkout and setup.
+        if (kind === "skill" && input.preparingWorktree && reason === "missing") continue;
+        if (reason)
+          return `${kind === "skill" ? "Skill" : "MCP server"} "${name}" is ${reason} for this launch.`;
+      }
+    }
+    return undefined;
+  },
+);

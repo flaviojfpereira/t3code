@@ -68,6 +68,7 @@ import {
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { useThreadProfileStore } from "~/threadProfileStore";
 import {
   addPreparingComposerImages,
   removePreparingComposerImages,
@@ -1998,4 +1999,80 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Revenue");
   // regression: #67468
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
+});
+
+it("a thread profile previews its opening instruction and sends composed text and tool overrides on first launch", async () => {
+  using _environment = installFakeEnvironment([]);
+  using _toolsList = answerRpc(WS_METHODS.toolsList, () =>
+    Effect.succeed({
+      skills: [
+        {
+          name: "review",
+          providers: [CODEX_PROVIDER.instanceId],
+          settingsEnabled: true,
+          enabled: true,
+        },
+      ],
+      mcpServers: [
+        {
+          name: "docs",
+          summary: "Docs",
+          definedBy: "settings" as const,
+          settingsEnabled: false,
+          enabled: false,
+        },
+      ],
+    }),
+  );
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  const draftId = DraftId.make("draft-thread-profile");
+  const draftThreadId = ThreadId.make("thread-profile-launch");
+  const draftKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, draftThreadId));
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: draftThreadId,
+      envMode: "local",
+    });
+  const saved = useThreadProfileStore.getState().saveProfile({
+    environmentId: ENVIRONMENT_ID,
+    projectId: PROJECT_ID,
+    name: "Review",
+    openingInstruction: "Check risks.",
+    toolOverrides: {
+      skills: { review: true },
+      mcpServers: { docs: true },
+    },
+  });
+  expect(saved).not.toBeNull();
+  useThreadProfileStore.getState().selectProfileForDraft(draftKey, saved!.id);
+  using _cleanupProfiles = {
+    [Symbol.dispose]: () => {
+      useThreadProfileStore.setState({ profiles: [], selectedProfileIdByDraftKey: {} });
+    },
+  };
+
+  await using _app = await openApp(`/draft/${draftId}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Profile: Review" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Preview" }));
+  await expect.element(page.getByText("Check risks.")).toBeVisible();
+  await expect.element(page.getByText("MCP: docs · On")).toBeVisible();
+
+  await userEvent.click(editor);
+  await insertText("Review this diff");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]?.initialMessage?.text).toBe("Check risks.\n\nReview this diff");
+  expect(launch.calls[0]?.toolOverrides).toEqual({
+    skills: { review: true },
+    mcpServers: { docs: true },
+  });
+  launch.release();
+  await expect.element(editor).toHaveTextContent("Review this diff");
 });

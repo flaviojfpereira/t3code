@@ -74,13 +74,19 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as CommandRelay from "../mcp/CommandRelay.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
-import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import {
+  agentTools,
+  resolveAgentTools,
+  validateServerThreadToolOverrides,
+} from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { hasThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
@@ -571,6 +577,7 @@ export const layerWithOptions = (
       const agentPullRequestEnds = yield* AgentPullRequestEnds.AgentPullRequestEnds;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -667,7 +674,12 @@ export const layerWithOptions = (
             const thread = yield* projectionStore.getThread(threadId);
             const mcp = {
               mcpProject: mcpProjectFor(settings, thread),
-              tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+              tools: resolveAgentTools(
+                settings,
+                thread.projectId,
+                thread.toolOverrides,
+                serverSettings.value.managedPolicy,
+              ),
             };
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
@@ -877,7 +889,12 @@ export const layerWithOptions = (
               Effect.orElseSucceed(() => undefined),
             );
             if (!mcpGatewayEnabled || settings === undefined) return session;
-            const configured = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+            const configured = resolveAgentTools(
+              settings,
+              thread.projectId,
+              thread.toolOverrides,
+              serverSettings.value.managedPolicy,
+            );
             // Compare before shell expansion and OAuth routing so unchanged turns do neither.
             if (configured.fingerprint === fingerprint) return session;
             const tools = yield* withEnvironmentReferences(threadId, configured);
@@ -905,7 +922,8 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
-      ): Effect.Effect<PreparedMcpCredential> =>
+        providerSessionId: ProviderSessionId,
+      ): Effect.Effect<PreparedMcpCredential, ProviderSessionOpenError> =>
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
@@ -934,10 +952,46 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
+            const thread = yield* projectionStore
+              .getThread(threadId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const subagent = thread?.lineage.relationshipToParent === "subagent";
+            if (thread && hasThreadToolOverrides(thread.toolOverrides)) {
+              const refuse = (cause: string) =>
+                new ProviderSessionOpenError({
+                  instanceId: providerInstanceId,
+                  providerSessionId,
+                  cause,
+                });
+              if (!mcpProject || Option.isNone(serverSettings) || Option.isNone(providerRegistry)) {
+                return yield* refuse("Could not verify thread tool switches.");
+              }
+              const cwd =
+                thread.worktreePath ??
+                (Option.isSome(projectService) && thread.toolOverrides?.skills
+                  ? yield* projectService.value.getById(thread.projectId).pipe(
+                      Effect.map(Option.getOrUndefined),
+                      Effect.map((project) => project?.workspaceRoot),
+                      Effect.orElseSucceed(() => undefined),
+                    )
+                  : undefined);
+              const violation = yield* validateServerThreadToolOverrides({
+                overrides: thread.toolOverrides,
+                settings: yield* serverSettings.value.getSettings.pipe(
+                  Effect.mapError(() => refuse("Could not read tool settings.")),
+                ),
+                managedPolicy: serverSettings.value.managedPolicy,
+                projectId: thread.projectId,
+                instanceId: providerInstanceId,
+                registry: providerRegistry.value,
+                cwd,
+              });
+              if (violation) return yield* refuse(violation);
+              for (const [name, on] of Object.entries(thread.toolOverrides?.mcpServers ?? {})) {
+                if (tools.servers.some((server) => server.name === name) !== on)
+                  return yield* refuse(`Could not apply the switch for MCP server "${name}".`);
+              }
+            }
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -2533,7 +2587,14 @@ export const layerWithOptions = (
             );
             if (attached !== undefined) {
               yield* cancelIdleFiber(attached.idleFiber);
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* withActivityError(
+                input.providerSessionId,
+                prepareMcpSession(
+                  input.threadId,
+                  input.providerInstanceId,
+                  input.providerSessionId,
+                ),
+              );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -4209,6 +4270,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                input.providerSessionId,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

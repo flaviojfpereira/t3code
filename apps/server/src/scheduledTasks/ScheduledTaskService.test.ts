@@ -1816,6 +1816,14 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       });
       assert.equal(cleared.task.threadId, null);
       assert.equal(cleared.task.threadMode, "continue");
+      const toolOverrides = { skills: { review: true }, mcpServers: { docs: false } };
+      yield* service.upsert({ ...input, threadMode: "new_thread", toolOverrides });
+      assert.deepEqual((yield* service.upsert(input)).task.toolOverrides, toolOverrides);
+      yield* service.upsert({ ...input, threadMode: "continue" }).pipe(Effect.flip);
+      yield* service.upsert({ ...input, projectId: ProjectId.make("another") }).pipe(Effect.flip);
+      assert.isUndefined(
+        (yield* service.upsert({ ...input, toolOverrides: null })).task.toolOverrides,
+      );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

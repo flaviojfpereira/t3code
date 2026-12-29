@@ -87,6 +87,10 @@ import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareK
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
+import {
+  canOpenMobileThreadProfileSheet,
+  openMobileThreadProfileSheet,
+} from "../threads/ThreadProfileSheet";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
@@ -104,6 +108,7 @@ const ROW_MIN_HEIGHT = 50;
 const ACTION_ICONS: Record<string, AppSymbolName> = {
   newTask: "square.and.pencil",
   newThread: "square.and.pencil",
+  chooseThreadProfile: "slider.horizontal.3",
   addProject: "folder.badge.plus",
   settings: "gearshape",
   appearance: "paintbrush",
@@ -343,6 +348,17 @@ export function CommandPalette(props: {
         searchTerms: ["new task", "chat", "create", "project"],
         run: () => runCommand("newTask"),
       },
+      ...(canOpenMobileThreadProfileSheet()
+        ? [
+            {
+              key: "chooseThreadProfile",
+              kind: "action" as const,
+              title: gt`Choose thread profile`,
+              searchTerms: ["profile", "thread profile", "tools", "mcp", "skills", "brief"],
+              run: () => openMobileThreadProfileSheet(),
+            },
+          ]
+        : []),
       {
         key: "addProject",
         kind: "action",

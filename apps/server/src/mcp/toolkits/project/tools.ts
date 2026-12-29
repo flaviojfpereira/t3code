@@ -1,3 +1,4 @@
+import { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   GitRefName,
@@ -217,6 +218,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
+    toolOverrides: Schema.optional(
+      ThreadToolOverrides.annotate({
+        description:
+          "Sparse MCP server and skill switches (`true` on, `false` off) for this new thread. Omit to inherit yours.",
+      }),
+    ),
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:

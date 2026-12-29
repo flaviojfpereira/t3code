@@ -1,3 +1,10 @@
+import {
+  evaluateThreadProfile,
+  findThreadProfile,
+  isHostCompatibleForThreadProfiles,
+  type ThreadProfileContext,
+} from "@t3tools/client-runtime/thread-profiles";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -8,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
-import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { truncate } from "@t3tools/shared/String";
@@ -35,6 +42,7 @@ import {
 } from "../../state/composerDrafts.ts";
 import { readEnvironmentReady } from "../../state/threadOutbox.ts";
 import {
+  defaultNewThreadModel,
   type NewChatDraft,
   newChatDraftAtom,
   newChatReadyAtom,
@@ -43,10 +51,16 @@ import {
   startNewChat,
   updateNewChat,
 } from "../../state/newChat.ts";
+import { preferencesAtom, readPreferences } from "../../state/preferences.ts";
 import { projectCloneAtom } from "../../state/projectClones.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
+import {
+  openThreadProfileSheet,
+  registerNitroThreadProfileOpener,
+  ThreadProfileChipPreview,
+} from "./ThreadProfileSheet.tsx";
 import {
   type ComposerSettings,
   composerSettingsAtom,
@@ -71,6 +85,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
 const NO_CONNECTION_PHASE = Atom.make(undefined);
+const IDLE_TOOLS_LIST = Atom.make(AsyncResult.initial<never, never>());
 // What RN's heading splits on to underline the project in the middle of its sentence.
 const HEADING_PROJECT_SLOT = "\uE000";
 // The hero sits a third of the way down the space above the composer, like apps/mobile; measured
@@ -147,6 +162,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const [submitting, setSubmitting] = useState(false);
   const [openingScratch, setOpeningScratch] = useState(false);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   // The Duo's keyboard (folded, or unfolded in landscape) leaves no room for the hero, so its pickers move above the draft
   // like apps/mobile. Taller screens keep the hero; the keyboard's height is not known here.
   const [focused, setFocused] = useState(false);
@@ -205,6 +221,28 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
 
   const projectId = project?.id;
   const draftKey = `${environmentId}:${draft.threadId}`;
+  const storedThreadProfiles = useAtomValue(preferencesAtom, (prefs) => prefs.threadProfiles);
+  const canUseThreadProfile =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+    !isScratchDraft &&
+    environmentId !== null &&
+    project !== null &&
+    isHostCompatibleForThreadProfiles(context.config?.environment.capabilities);
+  const activeThreadProfile =
+    environmentId !== null && project !== null
+      ? findThreadProfile(storedThreadProfiles, environmentId, project.id, selectedProfileId)
+      : null;
+  const profileToolsResult = useAtomValue(
+    environmentId !== null && project !== null && activeThreadProfile !== null
+      ? serverEnvironment.toolsList({
+          environmentId,
+          input: { projectId: project.id },
+        })
+      : IDLE_TOOLS_LIST,
+  );
+  const profileToolsList = AsyncResult.isSuccess(profileToolsResult)
+    ? profileToolsResult.value
+    : undefined;
   const hasText = useAtomValue(composerDraftsAtom, (drafts) =>
     Boolean(drafts[draftKey]?.text.trim()),
   );
@@ -214,6 +252,42 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       ? NO_SETTINGS
       : composerSettingsAtom({ environmentId, threadId: draft.threadId }),
   );
+  const selectedModelSelection =
+    settings.modelSelection ??
+    defaultNewThreadModel(context.config, project, readPreferences().lastModelSelection);
+  const selectedProvider =
+    context.config?.providers.find(
+      (provider) => provider.instanceId === selectedModelSelection?.instanceId,
+    ) ?? null;
+  const threadProfileContext: ThreadProfileContext = {
+    resolve: m,
+    toolsList: profileToolsList,
+    settings: context.config?.settings,
+    managedPolicy: context.config?.managedPolicy,
+    provider: selectedProvider,
+    hostCapabilities: context.config?.environment.capabilities,
+  };
+  const evaluatedThreadProfile =
+    activeThreadProfile !== null
+      ? evaluateThreadProfile(activeThreadProfile, threadProfileContext)
+      : null;
+  const openProfiles = () => {
+    if (!canUseThreadProfile || environmentId === null || project === null) return;
+    dismissKeyboard();
+    openThreadProfileSheet({
+      environmentId,
+      projectId: project.id,
+      projectName: projectLabel ?? project.title,
+      selectedProfileId: activeThreadProfile?.id ?? null,
+      provider: selectedProvider,
+      onSelectProfile: setSelectedProfileId,
+    });
+  };
+  const openProfilesFromPalette = useEffectEvent(openProfiles);
+  useEffect(() => {
+    if (!canUseThreadProfile || !screenFocused) return;
+    return registerNitroThreadProfileOpener(() => openProfilesFromPalette());
+  }, [canUseThreadProfile, screenFocused]);
   const importsPending = useDraftImportsPending(draftKey);
   const hasContent = hasText || attachments.length > 0 || importsPending;
   const draftReady = useAtomValue(newChatReadyAtom(draftKey));
@@ -347,6 +421,11 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     const ready = environmentId !== null && readEnvironmentReady(environmentId);
     if (ready && branchesResult._tag === "Initial" && project !== null && !isScratchDraft)
       return m(msg("Still reading the project's branches."));
+    if (activeThreadProfile !== null && evaluatedThreadProfile !== null) {
+      if (evaluatedThreadProfile.blockingReason !== null) {
+        return evaluatedThreadProfile.blockingReason;
+      }
+    }
     setSubmitting(true);
     // An incoming share waits for this, so it never lands on the thread being sent.
     return sendNewChat(draft.threadId, async () => {
@@ -358,6 +437,10 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         currentBranch,
         isGitRepo: isScratchDraft ? false : branchList === null && !ready ? null : isGitRepo,
         tracksGitRepositories: context.tracksGitRepositories,
+        ...(evaluatedThreadProfile?.openingInstruction
+          ? { openingInstruction: evaluatedThreadProfile.openingInstruction }
+          : {}),
+        ...(activeThreadProfile ? { toolOverrides: activeThreadProfile.toolOverrides } : {}),
       });
       if (result.failure !== null) {
         setSubmitting(false);
@@ -380,6 +463,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         });
       }
       resetNewChat(effective);
+      setSelectedProfileId(null);
       return null;
     });
   };
@@ -534,6 +618,14 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       <View layout={{ paddingLeft: 7, paddingRight: 7, marginBottom: -2 }}>
         {editing ? contextControls : null}
         {isScratchDraft ? null : workspaceControls}
+        {activeThreadProfile !== null && evaluatedThreadProfile !== null ? (
+          <ThreadProfileChipPreview
+            profile={activeThreadProfile}
+            evaluated={evaluatedThreadProfile}
+            onOpenPicker={() => openProfiles()}
+            onClear={() => setSelectedProfileId(null)}
+          />
+        ) : null}
       </View>
     );
   const headingText = { fontSize: 24, fontWeight: "medium", color: theme.foreground } as const;
@@ -675,6 +767,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
           accessory={accessory}
           onFocusChange={setFocused}
           onEdit={prepareWorktree}
+          {...(canUseThreadProfile ? { onOpenProfile: () => openProfiles() } : {})}
           onSend={send}
         />
       )}

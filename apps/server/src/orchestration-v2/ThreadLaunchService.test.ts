@@ -15,6 +15,7 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -52,6 +53,7 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
 };
 
 interface LaunchFixtureOptions {
+  readonly providerRegistry?: ReturnType<typeof ProviderRegistryMock.layer>;
   readonly workspaceRoot: string;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
@@ -80,6 +82,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
   const setupCalls: Array<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput> = [];
   const base = McpToolkitSupport.makeMcpTestBaseLayer({
     prefix: "t3-launch-test-",
+    ...(options.providerRegistry ? { providerRegistry: options.providerRegistry } : {}),
     name: "thread-launch",
     baseDir: options.workspaceRoot,
     adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
@@ -234,6 +237,85 @@ const preparationSettled = (threadId: ThreadId) =>
     );
     return yield* threads.getThreadProjection(threadId);
   });
+
+it.live("validates skills in the chosen checkout and copies choices once on replay", () =>
+  withGitRepo("launch-tools-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const other = `${tmp}/other`;
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["worktree", "add", "-b", "other", other],
+      });
+      const skills = [{ name: "review", path: `${repo}/SKILL.md`, enabled: true }];
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        providerRegistry: ProviderRegistryMock.layer([
+          {
+            instanceId: modelSelection.instanceId,
+            driver: codexAdapter.driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt,
+            models: [],
+            slashCommands: [],
+            skills,
+            workspaceSnapshots: [
+              { cwd: repo, checkedAt, slashCommands: [], skills },
+              { cwd: other, checkedAt, slashCommands: [], skills: [] },
+            ],
+          },
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const toolOverrides = { skills: { review: true } };
+        const message = "Check risks.\n\nReview this diff";
+        const error = yield* launches
+          .launch({
+            ...launchInput({
+              command: "other",
+              message,
+              workspace: { type: "existing_worktree", worktreePath: other },
+            }),
+            toolOverrides,
+          })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "ThreadLaunchToolOverridesError");
+        assert.include(error.message, "missing");
+        assert.lengthOf(
+          yield* threads.listProjectThreads({ projectId, includeSubagents: false }),
+          0,
+        );
+        const request = { ...launchInput({ command: "root", message }), toolOverrides };
+        const first = yield* launches.launch(request);
+        assert.equal((yield* launches.launch(request)).threadId, first.threadId);
+        const projection = yield* threads.getThreadProjection(first.threadId);
+        assert.deepEqual(projection.thread.toolOverrides, toolOverrides);
+        assert.deepEqual(
+          projection.messages.map((entry) => entry.text),
+          [message],
+        );
+        const empty = yield* launches.launch(launchInput({ command: "empty" }));
+        const reuse = yield* launches
+          .launch({
+            ...launchInput({ command: "reuse", message }),
+            threadId: empty.threadId,
+            reuseExistingThread: true,
+            toolOverrides,
+          })
+          .pipe(Effect.flip);
+        assert.equal(reuse._tag, "ThreadLaunchToolOverridesError");
+        assert.lengthOf((yield* threads.getThreadProjection(empty.threadId)).messages, 0);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>
   withGitRepo("launch-concurrent-", ({ repo }) =>

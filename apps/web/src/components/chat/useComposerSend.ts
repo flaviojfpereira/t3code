@@ -8,6 +8,13 @@ import {
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
+import {
+  composeThreadProfileMessage,
+  evaluateThreadProfile,
+  type EvaluatedThreadProfile,
+  type ThreadProfile,
+  type ThreadProfileContext,
+} from "@t3tools/client-runtime/thread-profiles";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -284,6 +291,11 @@ interface ComposerSendInput {
   readonly keepFullHistory: boolean;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
+  /** Selected device-local profile for a fresh project draft; null for ordinary sends or server threads. */
+  readonly threadProfile?: ThreadProfile | null | undefined;
+  readonly evaluatedThreadProfile?: EvaluatedThreadProfile | null | undefined;
+  readonly threadProfileContext?: ThreadProfileContext | null | undefined;
+  readonly clearThreadProfile?: (() => void) | undefined;
   readonly onForkLatest: ForkLatest | undefined;
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
@@ -385,6 +397,10 @@ export function useComposerSend(input: ComposerSendInput) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable,
+    threadProfile = null,
+    evaluatedThreadProfile = null,
+    threadProfileContext = null,
+    clearThreadProfile,
     onForkLatest,
     resumeCompactionTokens,
     usageLimitsKey,
@@ -446,6 +462,7 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    toolOverrides: isLocalDraftThread ? threadProfile?.toolOverrides : undefined,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -1229,12 +1246,37 @@ export function useComposerSend(input: ComposerSendInput) {
     );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
+    if (isLocalDraftThread && threadProfile !== null) {
+      if (evaluatedThreadProfile?.blockingReason) {
+        setThreadError(threadIdForSend, evaluatedThreadProfile.blockingReason);
+        return;
+      }
+      if (multipleModelSelections !== null && threadProfileContext !== null) {
+        for (const selection of multipleModelSelections) {
+          const targetEntry = providerInstanceEntries.find(
+            (entry) => entry.instanceId === selection.instanceId,
+          );
+          const targetEvaluation = evaluateThreadProfile(threadProfile, {
+            ...threadProfileContext,
+            provider: targetEntry?.snapshot ?? null,
+          });
+          if (targetEvaluation.blockingReason !== null) {
+            setThreadError(threadIdForSend, targetEvaluation.blockingReason);
+            return;
+          }
+        }
+      }
+    }
+    const messageWithProfile =
+      isLocalDraftThread && threadProfile !== null
+        ? composeThreadProfileMessage(threadProfile.openingInstruction, messageTextForSend)
+        : messageTextForSend;
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: messageWithProfile || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
       isCurrentRouteThread() &&
@@ -1251,7 +1293,7 @@ export function useComposerSend(input: ComposerSendInput) {
       {
         selections: multipleModelSelections ?? [],
         providerInstanceEntries,
-        messageText: messageTextForSend,
+        messageText: messageWithProfile,
       },
       m,
     )) {
@@ -1693,6 +1735,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
+                      ...(threadProfile ? { toolOverrides: threadProfile.toolOverrides } : {}),
                       ...(sendGroup ? { group: sendGroup } : {}),
                     },
                   }
@@ -1808,6 +1851,7 @@ export function useComposerSend(input: ComposerSendInput) {
         // Like the fresh-session arm, a toggle made during this send belongs to the next message.
         if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
         if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
+        if (isLocalDraftThread && threadProfile !== null) clearThreadProfile?.();
         clearUsageLimitsFor(routeThreadKey);
         if (turnUsesAttachmentUploads) {
           releaseDraftAttachments(composerAttachmentsSnapshot);

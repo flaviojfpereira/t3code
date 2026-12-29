@@ -4703,6 +4703,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Explicit MCP server and skill switches for a newly created thread. Rejected on reused threads. */
+  toolOverrides: Schema.optional(ThreadToolOverrides),
   workspaceStrategy: Schema.Union([
     ...ExistingWorkspaceLaunchStrategies,
     WorktreeLaunchStrategy.mapFields((fields) => ({

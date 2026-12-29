@@ -1,3 +1,9 @@
+import {
+  evaluateThreadProfile,
+  findThreadProfile,
+  isHostCompatibleForThreadProfiles,
+  type ThreadProfileContext,
+} from "@t3tools/client-runtime/thread-profiles";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -109,6 +115,12 @@ import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { vcsEnvironment } from "../../state/vcs";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { serverEnvironment } from "../../state/server";
+import {
+  registerMobileThreadProfileOpener,
+  ThreadProfileChipPreview,
+  ThreadProfileSheet,
+} from "./ThreadProfileSheet";
 
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
@@ -116,6 +128,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 // so the project and environment pickers move into the composer controls instead.
 const SHORT_DRAFT_VIEWPORT_HEIGHT = 380;
 const NO_CONNECTION_PHASE_ATOM = Atom.make(undefined);
+const IDLE_TOOLS_LIST_ATOM = Atom.make(AsyncResult.initial<never, never>());
 const HEADING_PROJECT_SLOT = "\uE000";
 
 function NewTaskWorkspaceIcon(props: {
@@ -318,6 +331,63 @@ export function NewTaskDraftScreen(props: {
     });
   const queuesInsteadOfStarting = !environmentConnected || attachmentsUploading;
   const promptInputRef = useRef<ComposerEditorHandle>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [profileSheetOpen, setProfileSheetOpen] = useState(false);
+  const mobilePreferencesResult = useAtomValue(mobilePreferencesAtom);
+  const storedThreadProfiles = AsyncResult.isSuccess(mobilePreferencesResult)
+    ? (mobilePreferencesResult.value.threadProfiles ?? [])
+    : [];
+  const canUseThreadProfile =
+    canOperate &&
+    !flow.isScratchDraft &&
+    selectedProject !== null &&
+    isHostCompatibleForThreadProfiles(selectedEnvironmentServerConfig?.environment.capabilities);
+  const activeThreadProfile =
+    selectedProject !== null
+      ? findThreadProfile(
+          storedThreadProfiles,
+          selectedProject.environmentId,
+          selectedProject.id,
+          selectedProfileId,
+        )
+      : null;
+  const shouldLoadProfileTools =
+    selectedProject !== null && (profileSheetOpen || activeThreadProfile !== null);
+  const profileToolsResult = useAtomValue(
+    shouldLoadProfileTools && selectedProject !== null
+      ? serverEnvironment.toolsList({
+          environmentId: selectedProject.environmentId,
+          input: { projectId: selectedProject.id },
+        })
+      : IDLE_TOOLS_LIST_ATOM,
+  );
+  const profileToolsList = AsyncResult.isSuccess(profileToolsResult)
+    ? profileToolsResult.value
+    : undefined;
+  const profileToolsLoading =
+    shouldLoadProfileTools &&
+    (AsyncResult.isInitial(profileToolsResult) || profileToolsResult.waiting);
+  const selectedProviderStatus =
+    selectedEnvironmentServerConfig?.providers.find(
+      (provider) => provider.instanceId === flow.selectedModel?.instanceId,
+    ) ?? null;
+  const threadProfileContext: ThreadProfileContext = {
+    resolve: m,
+    toolsList: profileToolsList,
+    settings: selectedEnvironmentServerConfig?.settings,
+    managedPolicy: selectedEnvironmentServerConfig?.managedPolicy,
+    provider: selectedProviderStatus,
+    hostCapabilities: selectedEnvironmentServerConfig?.environment.capabilities,
+  };
+  const evaluatedThreadProfile =
+    activeThreadProfile !== null
+      ? evaluateThreadProfile(activeThreadProfile, threadProfileContext)
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register the active draft with the command palette.
+  useEffect(() => {
+    if (!canUseThreadProfile || !isFocused) return;
+    return registerMobileThreadProfileOpener(() => setProfileSheetOpen(true));
+  }, [canUseThreadProfile, isFocused]);
   const loadedBranchesProjectKeyRef = useRef<string | null>(null);
   const [isReturningToProjectPicker, setIsReturningToProjectPicker] = useState(false);
   const incomingShare = props.incomingShareId ? getShare(props.incomingShareId) : null;
@@ -760,8 +830,27 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    if (activeThreadProfile !== null) {
+      const targetProvider =
+        selectedEnvironmentServerConfig?.providers.find(
+          (provider) => provider.instanceId === modelSelection.instanceId,
+        ) ?? null;
+      const sendEvaluation = evaluateThreadProfile(activeThreadProfile, {
+        ...threadProfileContext,
+        provider: targetProvider,
+      });
+      if (sendEvaluation.blockingReason !== null) {
+        Dialog.alert(gt`Thread profile unavailable`, sendEvaluation.blockingReason);
+        return null;
+      }
+    }
+
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
+      ...(evaluatedThreadProfile?.openingInstruction
+        ? { openingInstruction: evaluatedThreadProfile.openingInstruction }
+        : {}),
+      ...(activeThreadProfile ? { toolOverrides: activeThreadProfile.toolOverrides } : {}),
     });
     if (!message) {
       return null;
@@ -788,6 +877,7 @@ export function NewTaskDraftScreen(props: {
     // would otherwise resurrect this draft.
     abortComposerDraftOperations(draftKey);
     const draftSnapshot = getComposerDraftSnapshot(draftKey);
+    setSelectedProfileId(null);
     // The queued message owns the attachments now, so the sweep is deferred
     // until the write confirms it.
     clearComposerDraftContent(draftKey, {
@@ -1103,6 +1193,14 @@ export function NewTaskDraftScreen(props: {
       ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}
       {flow.canChooseWorkspace ? workspaceControls : null}
+      {activeThreadProfile !== null && evaluatedThreadProfile !== null ? (
+        <ThreadProfileChipPreview
+          profile={activeThreadProfile}
+          evaluated={evaluatedThreadProfile}
+          onOpenPicker={() => setProfileSheetOpen(true)}
+          onClear={() => setSelectedProfileId(null)}
+        />
+      ) : null}
     </View>
   );
 
@@ -1165,6 +1263,7 @@ export function NewTaskDraftScreen(props: {
           editorRef: promptInputRef,
           sendBlockedReason: setupBlockReason,
           interactionLocked: isComposerInteractionLocked,
+          onOpenProfile: canUseThreadProfile ? () => setProfileSheetOpen(true) : undefined,
         }}
         canOperateThread={canOperate}
         selectedThread={thread}
@@ -1230,6 +1329,19 @@ export function NewTaskDraftScreen(props: {
         onSubmitUserInput={async () => {}}
         onDismissUserInput={async () => {}}
       />
+      {profileSheetOpen && canUseThreadProfile && selectedProject !== null ? (
+        <ThreadProfileSheet
+          key={flow.draftKey}
+          onClose={() => setProfileSheetOpen(false)}
+          environmentId={selectedProject.environmentId}
+          projectId={selectedProject.id}
+          projectName={selectedProjectLabel ?? selectedProject.title}
+          selectedProfileId={activeThreadProfile?.id ?? null}
+          onSelectProfile={setSelectedProfileId}
+          context={threadProfileContext}
+          toolsLoading={profileToolsLoading}
+        />
+      ) : null}
     </>
   );
 }

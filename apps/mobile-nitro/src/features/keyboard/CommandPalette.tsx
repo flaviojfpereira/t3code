@@ -69,6 +69,10 @@ import {
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
+import {
+  canOpenNitroThreadProfileSheet,
+  openNitroThreadProfileSheet,
+} from "../newChat/ThreadProfileSheet.tsx";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -137,6 +141,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
+  chooseThreadProfile: "slider.horizontal.3",
 };
 
 const ROW_MIN_HEIGHT = 50;
@@ -409,6 +414,17 @@ function OpenCommandPaletteContent() {
         searchTerms: ["new task", "chat", "create", "project"],
         run: () => runCommand("newTask"),
       },
+      ...(canOpenNitroThreadProfileSheet()
+        ? [
+            {
+              key: "chooseThreadProfile",
+              kind: "action" as const,
+              title: m(msg("Choose thread profile")),
+              searchTerms: ["profile", "thread profile", "tools", "mcp", "skills", "brief"],
+              run: () => openNitroThreadProfileSheet(),
+            },
+          ]
+        : []),
       {
         key: "addProject",
         kind: "action",

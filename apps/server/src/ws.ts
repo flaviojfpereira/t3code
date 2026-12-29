@@ -3906,6 +3906,9 @@ const layerWsRpc = (
                         modelSelection: input.modelSelection,
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
+                        ...(input.toolOverrides === undefined
+                          ? {}
+                          : { toolOverrides: input.toolOverrides }),
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
                         ...(input.initialMessage === undefined
@@ -3976,6 +3979,13 @@ const layerWsRpc = (
                           cause,
                         }),
                       ThreadManagementProviderInstanceDisabledError: (cause) =>
+                        new OrchestrationV2ThreadLaunchError({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          message: cause.message,
+                          cause,
+                        }),
+                      ThreadLaunchToolOverridesError: (cause) =>
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
@@ -4460,6 +4470,7 @@ const layerWsRpc = (
               settings: yield* serverSettings.getSettings,
               projectId,
               overrides: thread?.toolOverrides,
+              managedPolicy: serverSettings.managedPolicy,
               providers: yield* providerRegistry.getProviders,
               cwd,
             });

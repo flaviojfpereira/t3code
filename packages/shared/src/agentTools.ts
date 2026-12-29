@@ -1,10 +1,79 @@
-import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { AgentToolsList, ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 
 import { mergeProjectDisabledSkills } from "./projectSettings.ts";
 
 type EffectiveTools = Pick<ServerSettings, "disabledSkills" | "mcpServers">;
+
+export function threadToolRestriction(
+  kind: "mcpServer" | "skill",
+  name: string,
+  tools: AgentToolsList,
+  settings: ServerSettings,
+  provider: Pick<ServerProvider, "driver" | "instanceId" | "version">,
+  policy?: ManagedPolicySummary,
+) {
+  if (kind === "skill") {
+    if (isManagedSettingPath(policy, "disabledSkills")) return "locked";
+    if (!["claudeAgent", "codex", "opencode", "githubCopilot"].includes(provider.driver))
+      return "unsupported";
+    const skill = tools.skills.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+    if (!skill) return "missing";
+    return skill.providers.includes(provider.instanceId) ? null : "unsupported";
+  }
+  if (isManagedSettingPath(policy, `mcpServers.${name}`)) return "locked";
+  if (!tools.mcpServers.some((entry) => entry.name === name)) return "missing";
+  if (
+    ![
+      "claudeAgent",
+      "codex",
+      "opencode",
+      "githubCopilot",
+      "cursor",
+      "grok",
+      "kiro",
+      "antigravity",
+      "acpRegistry",
+      "fx",
+    ].includes(provider.driver)
+  )
+    return "unsupported";
+  if (provider.driver === "opencode") {
+    const config = settings.providerInstances[provider.instanceId]?.config;
+    if (
+      config &&
+      typeof config === "object" &&
+      "serverUrl" in config &&
+      typeof config.serverUrl === "string" &&
+      config.serverUrl.trim() &&
+      !(Number.parseInt(provider.version?.replace(/^v/i, "") ?? "", 10) >= 2)
+    )
+      return "unsupported";
+  }
+  return null;
+}
+
+export function hasThreadToolOverrides(overrides: ThreadToolOverrides | undefined): boolean {
+  return (
+    Object.keys(overrides?.mcpServers ?? {}).length > 0 ||
+    Object.keys(overrides?.skills ?? {}).length > 0
+  );
+}
+
+export function normalizeThreadToolOverrides(
+  overrides: ThreadToolOverrides | undefined,
+): ThreadToolOverrides | undefined {
+  if (!overrides || !hasThreadToolOverrides(overrides)) return undefined;
+  return {
+    ...(Object.keys(overrides.mcpServers ?? {}).length
+      ? { mcpServers: overrides.mcpServers! }
+      : {}),
+    ...(Object.keys(overrides.skills ?? {}).length ? { skills: overrides.skills! } : {}),
+  };
+}
 
 export function isSkillDisabled(disabledSkills: ReadonlyArray<string>, name: string): boolean {
   const lowered = name.toLowerCase();
@@ -74,12 +143,14 @@ export function threadToolOverridesEqual(
 }
 
 /**
- * Settings' tools with a thread's overrides applied: the thread wins. A server
- * the settings don't define is skipped; skill names match ignoring case.
+ * Settings' tools with a thread's overrides applied: the thread wins unless a managed policy locks
+ * the setting, in which case the managed restriction always wins (including after policy changes).
+ * A server the settings don't define is skipped; skill names match ignoring case.
  */
 export function applyThreadToolOverrides<Tools extends EffectiveTools>(
   effective: Tools,
   overrides: ThreadToolOverrides | undefined,
+  managedPolicy?: ManagedPolicySummary,
 ): Tools {
   const servers = overrides?.mcpServers ?? {};
   const skills = overrides?.skills ?? {};
@@ -87,12 +158,16 @@ export function applyThreadToolOverrides<Tools extends EffectiveTools>(
   const mcpServers = Object.fromEntries(
     Object.entries(effective.mcpServers).map(([name, server]) => [
       name,
-      Object.hasOwn(servers, name) ? { ...server, enabled: servers[name]! } : server,
+      Object.hasOwn(servers, name) && !isManagedSettingPath(managedPolicy, `mcpServers.${name}`)
+        ? { ...server, enabled: servers[name]! }
+        : server,
     ]),
   ) as Tools["mcpServers"];
-  const disabledSkills = mergeProjectDisabledSkills(
-    effective.disabledSkills,
-    Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
-  );
+  const disabledSkills = isManagedSettingPath(managedPolicy, "disabledSkills")
+    ? effective.disabledSkills
+    : mergeProjectDisabledSkills(
+        effective.disabledSkills,
+        Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
+      );
   return { ...effective, mcpServers, disabledSkills };
 }

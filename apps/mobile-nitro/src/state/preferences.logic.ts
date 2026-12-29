@@ -1,3 +1,4 @@
+import { decodeThreadProfiles, ThreadProfile } from "@t3tools/client-runtime/thread-profiles";
 import {
   DEFAULT_THREAD_SWIPES,
   ThreadSwipePreferences,
@@ -265,6 +266,7 @@ const Preferences = Schema.Struct({
   pullRequestNewestFirst: Schema.Boolean,
   pullRequestSavedViews: Schema.Array(PullRequestSavedView),
   issueSavedViews: Schema.Array(IssueSavedView),
+  threadProfiles: Schema.Array(ThreadProfile),
   sidebarThreadGroupTint: Schema.Boolean,
   workingShelfEnabled: Schema.Boolean,
   boringSidebarEnabled: Schema.Boolean,
@@ -344,6 +346,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   pullRequestNewestFirst: true,
   pullRequestSavedViews: [],
   issueSavedViews: [],
+  threadProfiles: [],
   sidebarThreadGroupTint: false,
   workingShelfEnabled: true,
   boringSidebarEnabled: false,
@@ -525,6 +528,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Array.isArray(record.issueSavedViews) && record.issueSavedViews.length > 0
         ? record.issueSavedViews.filter(cachedSchemaIs(IssueSavedView))
         : DEFAULT_PREFERENCES.issueSavedViews,
+    threadProfiles: decodeThreadProfiles(record.threadProfiles),
     sidebarThreadGroupTint: boolOr(
       record.sidebarThreadGroupTint,
       DEFAULT_PREFERENCES.sidebarThreadGroupTint,

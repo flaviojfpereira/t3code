@@ -572,6 +572,14 @@ it.effect("a worker launched by a thread starts with that thread's tool override
       yield* call("t3_thread_launch", { projectId, title: "Worker", modelSelection });
 
       expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+      const explicit = { mcpServers: { docs: false } };
+      yield* call("t3_thread_launch", {
+        projectId,
+        title: "Another worker",
+        modelSelection,
+        toolOverrides: explicit,
+      });
+      expect(launched[1]?.toolOverrides).toEqual(explicit);
     }),
   ),
 );

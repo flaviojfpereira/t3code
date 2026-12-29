@@ -3,6 +3,7 @@ import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
+import { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   CommandId,
   EnvironmentId,
@@ -61,6 +62,8 @@ const QueuedThreadCreationSchema = Schema.Struct({
   repositories: Schema.optional(Schema.Array(Schema.String)),
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
   group: Schema.optional(ThreadGroup),
+  openingInstruction: Schema.optional(Schema.String),
+  toolOverrides: Schema.optional(ThreadToolOverrides),
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
@@ -102,6 +105,8 @@ export interface QueuedThreadCreation {
   readonly startsFromRepositoryDefaults?: boolean;
   /** The group the new thread joins, as the draft stored it. */
   readonly group?: ThreadGroup;
+  readonly openingInstruction?: string;
+  readonly toolOverrides?: ThreadToolOverrides;
 }
 
 export interface QueuedThreadMessage {

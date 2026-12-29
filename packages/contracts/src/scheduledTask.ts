@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   CommandId,
   ForwardCompatibleArray,
@@ -294,6 +295,8 @@ export const ScheduledTask = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Explicit MCP server and skill switches applied when a run launches a new thread. */
+  toolOverrides: Schema.optional(ThreadToolOverrides),
   createdBy: OrchestrationV2Actor,
   creationSource: OrchestrationV2CreationSource,
   /** The thread whose agent scheduled it, when a person did not. */
@@ -362,6 +365,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Omitted: keep stored overrides, or none for a new task. Null clears them. */
+  toolOverrides: Schema.optional(Schema.NullOr(ThreadToolOverrides)),
   /** Omitted: keep the stored command, or none for a new task. Null clears it. */
   gateScript: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdBy: Schema.optional(OrchestrationV2Actor),

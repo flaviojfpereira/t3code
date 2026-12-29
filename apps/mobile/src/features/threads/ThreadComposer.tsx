@@ -235,6 +235,8 @@ export interface ThreadComposerProps {
   readonly canSwitchProvider: boolean;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
+  /** Present on a fresh project thread on a compatible host; opens the profile picker. */
+  readonly onOpenProfile?: (() => void) | undefined;
 }
 
 const COMPOSER_ATTACHMENT_ENTERING =
@@ -1135,6 +1137,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         openAddSecret(captureComposerDraftInsertion(composerDraftKey)),
                     }
                   : {})}
+                {...(props.onOpenProfile ? { onOpenProfile: props.onOpenProfile } : {})}
               />
               {addingSecret ? (
                 <ComposerAddSecretSheet

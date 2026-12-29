@@ -103,6 +103,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly advertiseThreadLaunchTools?: boolean;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -151,6 +152,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
       environment: {
         capabilities: {
           repositoryIdentity: true,
+          ...(input.advertiseThreadLaunchTools ? { threadLaunchToolOverrides: true } : {}),
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
         },
       },
@@ -276,9 +278,8 @@ describe("V2 environment commands", () => {
   it.effect("preserves an existing worktree and branch during first-message launch", () =>
     Effect.gen(function* () {
       const launches: OrchestrationV2ThreadLaunchInput[] = [];
-      const supervisor = yield* makeSupervisor({ commands: [], projects: [], launches });
-
-      yield* startThreadTurn({
+      const toolOverrides = { skills: { review: true }, mcpServers: { docs: false } };
+      const send = startThreadTurn({
         commandId: CommandId.make("launch-existing-worktree"),
         threadId: v2ThreadId,
         message: {
@@ -292,6 +293,7 @@ describe("V2 environment commands", () => {
         titleSeed: "Continue here",
         bootstrap: {
           createThread: {
+            toolOverrides,
             projectId: ProjectId.make("project-1"),
             title: "Thread",
             modelSelection: v2Projection.thread.modelSelection,
@@ -303,9 +305,25 @@ describe("V2 environment commands", () => {
             group: { id: "group-1", name: "Launch" },
           },
         },
-      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
-
+      });
+      const legacy = yield* makeSupervisor({ commands: [], projects: [], launches });
+      const error = yield* send.pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, legacy),
+        Effect.flip,
+      );
+      expect(error).toMatchObject({ _tag: "OrchestrationV2ThreadLaunchError" });
+      expect(launches).toEqual([]);
+      const supervisor = yield* makeSupervisor({
+        commands: [],
+        projects: [],
+        launches,
+        advertiseThreadLaunchTools: true,
+      });
+      yield* send.pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
       expect(launches[0]).toMatchObject({
+        toolOverrides,
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,

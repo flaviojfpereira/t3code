@@ -91,6 +91,27 @@ describe("listAgentTools", () => {
 });
 
 describe("resolveAgentTools", () => {
+  it("applies changed policy to existing switches without masking unlocked choices", () => {
+    const overrides = { mcpServers: { github: true, docs: false }, skills: { "grill-me": true } };
+    const policy = {
+      organization: "ACME",
+      lockedSettings: ["mcpServers.github.enabled", "disabledSkills"],
+    };
+    const tools = resolveAgentTools(settings, projectId, overrides, policy);
+    expect(tools.servers.map((server) => server.name)).toEqual(["tracker"]);
+    expect(tools.disabledSkills).toEqual(["grill-me"]);
+    const listed = listAgentTools({
+      settings,
+      projectId,
+      overrides,
+      managedPolicy: policy,
+      providers: [provider(codex, [skill("grill-me")])],
+    });
+    expect(listed.skills[0]?.enabled).toBe(false);
+    expect(
+      listed.mcpServers.filter((server) => server.enabled).map((server) => server.name),
+    ).toEqual(["tracker"]);
+  });
   it("turns off only the agents' own servers, never one T3 gives them", () => {
     const off = { ...settings, disabledAgentMcpServers: ["figma", "docs", "tracker", "figma"] };
     const tools = resolveAgentTools(off, projectId);

@@ -79,6 +79,15 @@ describe("decodePreferences", () => {
           controls: { state: "open", involvement: "authored", filters: {}, sort: "updated" },
         },
       ],
+      threadProfiles: [
+        {
+          id: "local",
+          environmentId: EnvironmentId.make("env-1"),
+          projectId: ProjectId.make("proj-1"),
+          name: "Review",
+          toolOverrides: { skills: { review: false } },
+        },
+      ],
       issueSavedViews: [
         {
           id: "view-2",

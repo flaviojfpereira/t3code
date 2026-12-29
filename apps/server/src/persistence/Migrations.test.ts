@@ -41,6 +41,18 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect("keeps existing scheduled tasks inheriting their project tools", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 190 });
+      yield* sql`INSERT INTO scheduled_tasks(task_id,title,prompt,enabled,schedule_json,project_id,workspace_strategy_json,model_selection_json,runtime_mode,interaction_mode,created_by,creation_source,created_at,updated_at,last_run_status,run_count)
+      VALUES ('old','Review','Check changes',1,'{}','project','{}','{}','auto','default','user','web','2026-01-01','2026-01-01','never',0)`;
+      yield* runMigrations();
+      assert.deepEqual(yield* sql`SELECT task_id,tool_overrides_json FROM scheduled_tasks`, [
+        { task_id: "old", tool_overrides_json: null },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

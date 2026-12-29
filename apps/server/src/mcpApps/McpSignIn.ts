@@ -216,10 +216,14 @@ const make = Effect.gen(function* () {
     // same way now. One added since isn't routed yet: signed in, its session reopens with it.
     // Configured differently since, the route gives way to the server as it is now.
     const candidate =
-      routed !== undefined && gatewayStillAllows(current, thread, routed)
+      routed !== undefined &&
+      gatewayStillAllows(current, thread, routed, settings.value.managedPolicy)
         ? routed
-        : gatewayCandidate(current, thread, input.server);
-    if (candidate === undefined || !gatewayStillAllows(current, thread, candidate)) {
+        : gatewayCandidate(current, thread, input.server, settings.value.managedPolicy);
+    if (
+      candidate === undefined ||
+      !gatewayStillAllows(current, thread, candidate, settings.value.managedPolicy)
+    ) {
       return undefined;
     }
     const [server] = routed === candidate ? [candidate] : yield* expanded([candidate]);
@@ -391,7 +395,7 @@ const make = Effect.gen(function* () {
         settings.value.getSettings,
         projections.getThreadShell(input.threadId),
       ]);
-      return gatewayStillAllows(current, thread, routed);
+      return gatewayStillAllows(current, thread, routed, settings.value.managedPolicy);
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
   );
@@ -829,7 +833,7 @@ const make = Effect.gen(function* () {
     ]).pipe(Effect.option);
     if (Option.isNone(read)) return;
     const [current, thread] = read.value;
-    const candidate = gatewayCandidate(current, thread, input.name);
+    const candidate = gatewayCandidate(current, thread, input.name, settings.value.managedPolicy);
     if (candidate?.transport.type !== "http" || candidate.transport.url !== after.url) return;
     const [server] = yield* expanded([candidate]);
     if (

@@ -1,5 +1,6 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
+import { normalizeThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -22,6 +23,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
+  OrchestrationV2ThreadLaunchError,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
@@ -195,6 +197,8 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** Explicit MCP server and skill switches for a newly created thread. */
+    readonly toolOverrides?: ThreadToolOverrides;
     /** The group the new thread starts in. */
     readonly group?: ThreadGroup;
   };
@@ -943,6 +947,22 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
 ) {
   if (input.waitForSession) yield* awaitSession();
   const commandId = yield* allocateCommandId(input);
+  const bootstrap = input.bootstrap?.createThread;
+  const existingThread = input.bootstrap?.existingThread;
+  const prepareWorktree = input.bootstrap?.prepareWorktree;
+  const toolOverrides =
+    bootstrap === undefined ? undefined : normalizeThreadToolOverrides(bootstrap.toolOverrides);
+  if (bootstrap?.toolOverrides !== undefined) {
+    const config = yield* getInitialServerConfig();
+    if (config.environment.capabilities.threadLaunchToolOverrides !== true) {
+      return yield* new OrchestrationV2ThreadLaunchError({
+        commandId,
+        projectId: bootstrap.projectId,
+        message:
+          "This host does not support thread launch tool overrides. Update the host before launching with a profile.",
+      });
+    }
+  }
   const attachments = yield* persistAttachments(
     input.threadId,
     input.message.messageId,
@@ -955,9 +975,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
   const resend = input.resendAfterSocketLoss ?? true;
   input.onSent?.();
-  const bootstrap = input.bootstrap?.createThread;
-  const existingThread = input.bootstrap?.existingThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
     const thread =
       bootstrap ??
@@ -1005,6 +1022,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       modelSelection: input.modelSelection ?? thread.modelSelection,
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
+      ...(toolOverrides === undefined ? {} : { toolOverrides }),
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
       initialMessage: {

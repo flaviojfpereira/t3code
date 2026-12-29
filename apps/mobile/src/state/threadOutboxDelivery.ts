@@ -40,6 +40,7 @@ import { type M, getMessages, msg, select } from "gt-react-native";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
+import { composeThreadProfileMessage } from "@t3tools/client-runtime/thread-profiles";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
@@ -1282,7 +1283,10 @@ export function createThreadOutboxDelivery(): {
           createdAt: queuedMessage.createdAt,
           titleText: queuedMessage.text,
           ...serializeComposerMessageForServer(
-            trimMessageText(queuedMessage.text),
+            composeThreadProfileMessage(
+              creation.openingInstruction,
+              trimMessageText(queuedMessage.text),
+            ),
             uploadedComposerContext(
               queuedMessage.context,
               queuedMessage.attachments,
@@ -1293,6 +1297,9 @@ export function createThreadOutboxDelivery(): {
           modelSelection: sendSettings.modelSelection,
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
+          ...(creation.toolOverrides === undefined
+            ? {}
+            : { toolOverrides: creation.toolOverrides }),
           workspaceMode: workspace.workspaceMode,
           branch: workspace.branch,
           worktreePath: workspace.worktreePath,

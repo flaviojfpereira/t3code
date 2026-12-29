@@ -1,3 +1,4 @@
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import { CommandId, MessageId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
@@ -37,6 +38,8 @@ export interface ProjectThreadStartTurnSpec {
   readonly worktreeRepositories?: ReadonlyArray<string>;
   /** The group the new thread starts in. */
   readonly group?: ThreadGroup;
+  /** Explicit MCP server and skill switches for a newly created thread. */
+  readonly toolOverrides?: ThreadToolOverrides;
 }
 
 export function buildProjectThreadStartTurnInput(
@@ -73,6 +76,7 @@ export function buildProjectThreadStartTurnInput(
         branch: spec.branch,
         worktreePath: isWorktree ? null : spec.worktreePath,
         createdAt: spec.createdAt,
+        ...(spec.toolOverrides === undefined ? {} : { toolOverrides: spec.toolOverrides }),
         ...(spec.group ? { group: spec.group } : {}),
       },
       ...(isWorktree
