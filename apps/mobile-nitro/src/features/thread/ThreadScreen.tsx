@@ -203,6 +203,7 @@ import {
   useThreadLifecycle,
 } from "./ThreadLifecycleRow.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
+import { useCanAddProjectRule } from "./ThreadProjectRuleSheet.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -605,6 +606,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell !== null &&
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
+  const canAddProjectRule = useCanAddProjectRule(environmentId);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
@@ -848,6 +850,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             title: m(msg("Share with guest")),
             icon: "person.badge.plus",
             onPress: () => navigation.push("ThreadGuestShare", threadRef),
+          },
+        ]
+      : []),
+    ...(canAddProjectRule && cwd !== null
+      ? [
+          {
+            id: "thread-add-project-rule",
+            title: m(msg("Add project rule…")),
+            icon: "doc.badge.plus",
+            onPress: () => navigation.push("ThreadProjectRule", threadRef),
           },
         ]
       : []),

@@ -118,6 +118,7 @@ import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
 import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
+import { useCanAddProjectRule } from "./ThreadProjectRuleSheet";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { threadComposerErrorsAtom } from "../../state/thread-composer-error";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
@@ -1592,7 +1593,26 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const canAddProjectRule = useCanAddProjectRule(environmentId);
   const activityItems: AppBarMenuItem[] = [];
+  if (
+    canAddProjectRule &&
+    environmentId &&
+    threadId &&
+    selectedThread &&
+    !props.inspectorPresentation
+  ) {
+    activityItems.push({
+      id: "thread-add-project-rule",
+      title: gt`Add project rule…`,
+      icon: "doc.text",
+      onPress: () =>
+        navigation.navigate("ThreadProjectRule", {
+          environmentId,
+          threadId: selectedThread.id,
+        }),
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",

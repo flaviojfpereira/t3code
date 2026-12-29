@@ -78,6 +78,7 @@ import {
   ThreadStatusLine,
 } from "./ThreadStatusLine";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { canAddProjectRuleForThread, openProjectRuleDialog } from "../../state/projectRule";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -852,6 +853,15 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         const toast = titleRegenerationToast([result], messages);
         if (toast) toastManager.add(toast);
       });
+    },
+    "thread.addProjectRule": ({ event }) => {
+      if (event.isComposing || event.keyCode === 229) return false;
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (!activeThreadShell || !activeThreadRef || !canAddProjectRuleForThread(activeThreadShell))
+        return false;
+      if (event.repeat) return;
+      openProjectRuleDialog(activeThreadRef);
     },
   } satisfies ChatShortcutCommands;
   return {

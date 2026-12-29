@@ -76,6 +76,7 @@ const descriptor = {
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
     threadStop: true,
+    projectFileWriteGuards: true,
   },
 };
 const auth = {
@@ -237,6 +238,7 @@ function run(
 }
 
 export interface FakeThread {
+  readonly worktreePath?: string;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -305,7 +307,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),

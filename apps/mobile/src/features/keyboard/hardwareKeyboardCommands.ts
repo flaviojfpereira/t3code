@@ -18,6 +18,9 @@ export type HardwareKeyboardCommand =
   | "terminal"
   | "review"
   | "copyThreadReference"
+  | "addProjectRule"
+  | "ruleSubmit"
+  | "ruleBack"
   | "toggleSidebar"
   | "cycleHost"
   // Native key capture reports the jump modifier held alone, and let go.

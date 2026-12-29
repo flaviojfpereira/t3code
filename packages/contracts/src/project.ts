@@ -488,6 +488,8 @@ export const ProjectReadFileInput = Schema.Struct({
   allowMissing: Schema.optional(Schema.Boolean),
   // Returns the exact bytes. Omitted, the contents are text and a binary file fails.
   encoding: Schema.optional(Schema.Literal("base64")),
+  // Opt-in: flags `isSymlink` when the path or any traversed component inside root is a symlink.
+  checkSymlink: Schema.optional(Schema.Boolean),
 });
 export type ProjectReadFileInput = typeof ProjectReadFileInput.Type;
 
@@ -500,6 +502,8 @@ export const ProjectReadFileResult = Schema.Struct({
   exists: Schema.optional(Schema.Boolean),
   // True when a link takes a workspace path outside the root, where writes are refused.
   readOnly: Schema.optional(Schema.Boolean),
+  // True when the workspace path or any traversed component inside the root is a symbolic link.
+  isSymlink: Schema.optional(Schema.Boolean),
 });
 export type ProjectReadFileResult = typeof ProjectReadFileResult.Type;
 
@@ -510,6 +514,10 @@ export const ProjectFileFailure = Schema.Literals([
   "binary_file",
   // Only for a write that names `ifRevisions`.
   "changed_on_disk",
+  // Only for a write with `createOnly: true`.
+  "file_already_exists",
+  // Only for a write with `rejectSymlinks: true`.
+  "symlink_not_allowed",
   "operation_failed",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
@@ -572,6 +580,10 @@ export const ProjectWriteFileInput = Schema.Struct({
   // and `contents`, or a deleted one, stays as it is and the write fails with `changed_on_disk`.
   // Omitted, it replaces what is there.
   ifRevisions: Schema.optional(Schema.Array(Schema.String)),
+  // Create a new file exclusively; fails with `file_already_exists` if the target exists.
+  createOnly: Schema.optional(Schema.Boolean),
+  // Refuse to write if the target or any parent component inside the workspace root is a symlink.
+  rejectSymlinks: Schema.optional(Schema.Boolean),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 

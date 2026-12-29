@@ -61,6 +61,7 @@ import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
+import { useCanAddProjectRule } from "../threads/ThreadProjectRuleSheet";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
 import {
   threadCanChangeProject,
@@ -117,6 +118,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
+  addProjectRule: "doc.text",
 };
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
@@ -324,6 +326,7 @@ export function CommandPalette(props: {
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const canAddProjectRule = useCanAddProjectRule(activeThreadRef?.environmentId ?? null);
   const contentMatchByKey = useMemo(
     () =>
       new Map(
@@ -497,6 +500,15 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
+      if (canAddProjectRule && activeThread != null) {
+        actions.push({
+          key: "addProjectRule",
+          kind: "action",
+          title: gt`Add project rule`,
+          searchTerms: ["rule", "project rule", "agents", "claude", "gemini", "copilot"],
+          run: () => runCommand("addProjectRule"),
+        });
+      }
       if (canShareWithGuest) {
         actions.push({
           key: "shareWithGuest",
@@ -609,6 +621,7 @@ export function CommandPalette(props: {
     canShareWithGuest,
     canMoveThreads,
     canMoveWorkspace,
+    canAddProjectRule,
     navigation,
     projects,
     sidebarOrderedProjects,

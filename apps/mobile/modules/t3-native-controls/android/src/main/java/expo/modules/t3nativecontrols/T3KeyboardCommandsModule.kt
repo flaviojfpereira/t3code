@@ -78,10 +78,26 @@ class T3KeyboardCommandsView(
   }
 
   private fun commandFor(event: KeyEvent): String? {
-    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !event.isCtrlPressed) {
+    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) {
+      return null
+    }
+    if (
+      event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+        !event.isCtrlPressed &&
+        !event.isMetaPressed &&
+        !event.isAltPressed &&
+        !event.isShiftPressed
+    ) {
+      return "ruleBack"
+    }
+    if (!event.isCtrlPressed) {
       return null
     }
     return when {
+      (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+        !event.isShiftPressed &&
+        !event.isAltPressed ->
+        "ruleSubmit"
       event.keyCode == KeyEvent.KEYCODE_C && event.isShiftPressed && !event.isAltPressed ->
         "copyThreadReference"
       event.keyCode == KeyEvent.KEYCODE_H && event.isShiftPressed && !event.isAltPressed ->

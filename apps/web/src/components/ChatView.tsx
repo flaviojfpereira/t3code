@@ -242,6 +242,7 @@ import {
   withoutConversationSurfaces,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { openProjectRuleDialog } from "../state/projectRule";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import { ThreadPreviewMiniPlayerHost } from "./preview/ThreadPreviewMiniPlayerHost";
 import { useThreadPreviewCanvasSource } from "./preview/threadPreviewMiniPlayerState";
@@ -3489,6 +3490,10 @@ export default function ChatView(props: ChatViewProps) {
     },
   });
 
+  const openActiveThreadProjectRuleStable = useStableCallback(() => {
+    if (activeThreadRef) openProjectRuleDialog(activeThreadRef);
+  });
+
   // A focused desktop browser page forwards these chords as menu actions. The page is in the
   // main window, so they are the main chat's.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop bridge menu actions that toggle or close the right panel
@@ -3500,6 +3505,8 @@ export default function ChatView(props: ChatViewProps) {
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
       else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
         copyActiveThreadReferenceStable();
+      } else if (action === "thread.addProjectRule" && !isCommandPaletteOpen()) {
+        openActiveThreadProjectRuleStable();
       }
     });
   }, [
@@ -3510,6 +3517,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleRightPanelMaximizedStable,
     closeActiveRightPanelSurfaceStable,
     copyActiveThreadReferenceStable,
+    openActiveThreadProjectRuleStable,
   ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);

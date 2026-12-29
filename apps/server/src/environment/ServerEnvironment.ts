@@ -301,6 +301,7 @@ export const make = Effect.gen(function* () {
       ignoredFileListing: true,
       ignoredFileSearch: true,
       base64FileTransfer: true,
+      projectFileWriteGuards: true,
       windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,

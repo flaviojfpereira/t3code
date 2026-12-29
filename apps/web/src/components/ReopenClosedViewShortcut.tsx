@@ -74,6 +74,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "rightPanel.new",
   "rightPanel.close",
   "thread.copyReference",
+  "thread.addProjectRule",
   "preview.focusUrl",
   "preview.zoomIn",
   "preview.zoomOut",

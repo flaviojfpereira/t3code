@@ -27,7 +27,7 @@ public final class T3KeyboardCommandsView: ExpoView {
   public override var inputView: UIView? { shortcutInputView }
 
   public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
+    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss) || action == #selector(ruleSubmit) || action == #selector(ruleBack),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
       return false
@@ -46,6 +46,8 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Result"),
       enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Result"),
       enabledCommand("paletteDismiss", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(paletteDismiss), title: "Close Command Palette"),
+      enabledCommand("ruleSubmit", input: "\r", modifiers: .command, action: #selector(ruleSubmit), title: "Review or Save Project Rule"),
+      enabledCommand("ruleBack", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(ruleBack), title: "Back"),
       enabledCommand("back", input: "[", modifiers: .command, action: #selector(goBack), title: "Back"),
       enabledCommand("files", input: "f", modifiers: [.command, .shift], action: #selector(openFiles), title: "Open Files"),
       enabledCommand("terminal", input: "t", modifiers: [.command, .shift], action: #selector(openTerminal), title: "Open Terminal"),
@@ -153,6 +155,8 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func paletteNext() { emit("paletteNext") }
   @objc private func palettePrevious() { emit("palettePrevious") }
   @objc private func paletteDismiss() { emit("paletteDismiss") }
+  @objc private func ruleSubmit() { emit("ruleSubmit") }
+  @objc private func ruleBack() { emit("ruleBack") }
   @objc private func jumpToThread(_ sender: UIKeyCommand) {
     guard let input = sender.input else { return }
     emit("thread.jump.\(input)")

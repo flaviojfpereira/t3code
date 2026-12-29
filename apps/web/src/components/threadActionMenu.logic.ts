@@ -25,6 +25,7 @@ export type ThreadActionMenuId =
   | GroupMenuId
   | "rename"
   | "regenerate-title"
+  | "add-project-rule"
   | "mark-unread"
   | "organize"
   | "hand-off"
@@ -142,6 +143,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** The host enforces project rule write guards and this client can read and write files. */
+  readonly canAddProjectRule?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -171,6 +174,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "popout",
     "new-thread-on-branch",
     "project-settings",
+    "add-project-rule",
     "mark-unread",
     "share-guest",
     "copy",
@@ -261,6 +265,7 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   pin: "thread.pin",
   unpin: "thread.pin",
   "regenerate-title": "thread.regenerateTitle",
+  "add-project-rule": "thread.addProjectRule",
 };
 
 function withShortcutDetails(
@@ -483,6 +488,14 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...(state.canAddProjectRule
+        ? [
+            {
+              id: "add-project-rule" as const,
+              label: resolve(msg("Add project rule…")),
+            },
+          ]
+        : []),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -621,6 +634,15 @@ export function buildThreadActionMenuItems(
               : resolve(msg("Regenerate title")),
             icon: "refresh-cw",
             disabled: state.isRegeneratingTitle,
+          },
+        ]
+      : []),
+    ...(state.canAddProjectRule
+      ? [
+          {
+            id: "add-project-rule" as const,
+            label: resolve(msg("Add project rule…")),
+            icon: "file-plus",
           },
         ]
       : []),

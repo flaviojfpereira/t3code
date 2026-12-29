@@ -39,6 +39,7 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { canAddProjectRuleForThread, openProjectRuleDialog } from "../state/projectRule";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
@@ -174,6 +175,7 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        canAddProjectRule: canAddProjectRuleForThread(thread),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -329,6 +331,9 @@ export function useThreadActionMenu(input: {
           if (toast) toastManager.add(toast);
           return;
         }
+        case "add-project-rule":
+          openProjectRuleDialog(threadRef);
+          return;
         case "mark-unread":
           markThreadUnread(threadRef);
           return;

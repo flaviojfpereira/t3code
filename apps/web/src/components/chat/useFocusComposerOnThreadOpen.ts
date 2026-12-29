@@ -18,9 +18,14 @@ export function useFocusComposerOnThreadOpen(
     return restoreFocusOnThreadEnter(threadRef, {
       root,
       focusComposer: (sideChatId) => {
-        // Keep focus on a sidebar rename input or the draft project picker trigger.
+        // Keep focus on a sidebar rename input, the draft project picker trigger, or an open dialog.
         const active = root.ownerDocument.activeElement;
-        if (active?.matches("[data-sidebar-row] input, [data-draft-project-trigger]")) return;
+        if (
+          active?.matches("[data-sidebar-row] input, [data-draft-project-trigger]") ||
+          active?.closest('[role="dialog"], [role="alertdialog"]')
+        ) {
+          return;
+        }
         // Thread pop-outs leave conversation tabs in the main window.
         if (sideChatId && root.ownerDocument === document) {
           if (window.matchMedia("(pointer: coarse)").matches) return;

@@ -128,6 +128,7 @@ import { useThreadPr } from "../../state/use-thread-pr";
 import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable, type ThreadSwipeAccessibility } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
+import { useCanAddProjectRule } from "./ThreadProjectRuleSheet";
 import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import {
@@ -1737,6 +1738,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     useCanMoveThreadWorkspace(thread.environmentId) &&
     threadCanChangeProject(thread) &&
     thread.archivedAt === null;
+  const canAddProjectRule = useCanAddProjectRule(thread.environmentId);
   const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
     const issues = thread.issues;
@@ -1993,6 +1995,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     const groupsUnderMore = Platform.OS === "ios";
     const organizeBase: MenuAction[] = [
       ...(groupsUnderMore ? [] : groupMenuItems),
+      ...(canAddProjectRule
+        ? [
+            {
+              id: "add-project-rule",
+              title: gt`Add project rule…`,
+              image: "doc.text",
+            } satisfies MenuAction,
+          ]
+        : []),
       ...(canMoveWorkspace
         ? [
             {
@@ -2119,6 +2130,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
+    canAddProjectRule,
     canTurnIntoProject,
     groupMenuItems,
     onStartMultiSelect,
@@ -2195,6 +2207,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       }
       if (nativeEvent.event === "share-guest") {
         navigation.navigate("ThreadGuestShare", {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        });
+      }
+      if (nativeEvent.event === "add-project-rule") {
+        navigation.navigate("ThreadProjectRule", {
           environmentId: thread.environmentId,
           threadId: thread.id,
         });

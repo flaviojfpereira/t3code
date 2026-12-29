@@ -82,6 +82,20 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("includes add-project-rule with shortcut detail when permitted even without operate scope", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canAddProjectRule: true,
+      shortcutLabel: (command) => (command === "thread.addProjectRule" ? "⌘⇧Space" : null),
+    });
+    expect(items.find((item) => item.id === "add-project-rule")).toMatchObject({
+      id: "add-project-rule",
+      detail: "⌘⇧Space",
+    });
+    expect(items.find((item) => item.id === "add-project-rule")?.disabled).toBeUndefined();
+  });
 });
 
 describe("buildSidebarThreadMenuItems", () => {

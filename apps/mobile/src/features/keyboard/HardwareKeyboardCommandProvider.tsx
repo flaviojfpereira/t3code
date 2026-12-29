@@ -25,6 +25,7 @@ import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { useQuietThreadShell } from "../../state/entities";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
 import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
+import { ProjectRuleSavedToastOverlay } from "../threads/ThreadProjectRuleSheet";
 import { CommandPalette } from "./CommandPalette";
 import {
   dispatchHardwareKeyboardCommand,
@@ -195,6 +196,9 @@ export function HardwareKeyboardCommandProvider({
       if (command === "review" && !/\/review(?:\/|$)/.test(pathname)) {
         navigation.navigate("ThreadReview", thread);
       }
+      if (command === "addProjectRule") {
+        navigation.navigate("ThreadProjectRule", thread);
+      }
     },
     [messages, copyTarget, navigation, pathname, showCopyFeedback],
   );
@@ -213,6 +217,7 @@ export function HardwareKeyboardCommandProvider({
         {children}
       </T3KeyboardCommands>
       <GitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />
+      <ProjectRuleSavedToastOverlay />
     </CommandPaletteContext>
   );
 }

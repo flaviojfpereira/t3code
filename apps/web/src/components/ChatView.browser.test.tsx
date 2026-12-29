@@ -37,7 +37,15 @@ import {
   HTML_RENDER_SELECTION_SCRIPT,
   injectHtmlRenderBootstrap,
 } from "@t3tools/shared/htmlRender";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import appCss from "~/index.css?inline";
+import { openProjectRuleDialog, projectRuleDialogAtom } from "~/state/projectRule";
+import {
+  ProjectWriteFileError,
+  type ProjectReadFileInput,
+  type ProjectWriteFileInput,
+} from "@t3tools/contracts/project";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import { DEFAULT_RESOLVED_KEYBINDINGS, parseKeybindingShortcut } from "@t3tools/shared/keybindings";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1998,4 +2006,244 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Revenue");
   // regression: #67468
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
+});
+
+function projectRuleStyles() {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("project rule opens via command palette, handles IME/repeat/Esc/focus restore without sending chat, and guards save/undo", async () => {
+  using _style = projectRuleStyles();
+  const THREAD_ID = ThreadId.make("rule-thread-1");
+  const PINNED_CWD = "/workspace/render";
+  appAtomRegistry.set(projectRuleDialogAtom, null);
+  const other = { ...threadWithHistory("second-thread", 1), worktreePath: "/another/worktree" };
+  using _env = installFakeEnvironment([threadWithHistory(THREAD_ID, 1), other], {
+    keybindings: [
+      ...DEFAULT_RESOLVED_KEYBINDINGS,
+      { command: "thread.addProjectRule", shortcut: parseKeybindingShortcut("mod+shift+space")! },
+    ],
+  });
+  await page.viewport(1180, 780);
+  const beforeAgents = "# Rules\n\n## Verifying\n\nRun checks.\n\n### Browser\n\nUse Replay.\n";
+  const files = new Map<string, string>([
+    [`${PINNED_CWD}:AGENTS.md`, beforeAgents],
+    [`${PINNED_CWD}:CLAUDE.md`, "@AGENTS.md\n"],
+  ]);
+  const writes: ProjectWriteFileInput[] = [];
+
+  using _reads = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) => {
+    const contents = files.get(`${input.cwd}:${input.relativePath}`);
+    if (contents === undefined) {
+      return Effect.succeed({
+        relativePath: input.relativePath,
+        contents: "",
+        byteLength: 0,
+        truncated: false,
+        exists: false,
+      });
+    }
+    return Effect.succeed({
+      relativePath: input.relativePath,
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+      exists: true,
+    });
+  });
+  using _writes = answerRpc(WS_METHODS.projectsWriteFile, (input: ProjectWriteFileInput) => {
+    writes.push(input);
+    files.set(`${input.cwd}:${input.relativePath}`, input.contents);
+    return Effect.succeed({ relativePath: input.relativePath });
+  });
+
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${THREAD_ID}`);
+  await expect.element(page.getByText(`Answer 0 for ${THREAD_ID}.`)).toBeVisible();
+  const composer = page.getByTestId("composer-editor");
+  await composer.click();
+  await userEvent.keyboard("Keep this draft");
+  await userEvent.keyboard("{ControlOrMeta>}k{/ControlOrMeta}");
+  await userEvent.fill(page.getByRole("combobox").first(), "Add project rule");
+  await page.getByRole("option", { name: /Add project rule/ }).hover();
+  await expect
+    .element(page.getByRole("option", { name: /Add project rule/ }))
+    .toHaveAttribute("data-active");
+  await userEvent.keyboard("{Enter}");
+
+  const textarea = page.getByLabelText("Rule (Markdown)");
+  await expect.element(textarea).toBeVisible();
+  await expect.element(textarea).toHaveFocus();
+  await expect.element(page.getByText(/Includes root CLAUDE\.md/)).toBeVisible();
+
+  await userEvent.type(textarea, "- Run focused Vitest first.");
+
+  // IME composition and key-repeat Mod+Enter must not advance or trigger a chat send.
+  textarea.element().dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      ctrlKey: true,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await expect.element(page.getByRole("heading", { name: "Add project rule" })).toBeVisible();
+
+  textarea.element().dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      ctrlKey: true,
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await expect.element(page.getByRole("heading", { name: "Add project rule" })).toBeVisible();
+  expect(writes).toHaveLength(0);
+
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+  await expect.element(page.getByRole("heading", { name: "Review project rule" })).toBeVisible();
+  expect(writes).toHaveLength(0);
+  expect(dispatchedCommands().filter((c) => c.type === "message.dispatch")).toHaveLength(0);
+
+  // Esc in Review returns to Compose keeping the draft; second Esc cancels.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("heading", { name: "Add project rule" })).toBeVisible();
+  await expect.element(textarea).toHaveValue("- Run focused Vitest first.");
+
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("heading", { name: "Add project rule" }))
+    .not.toBeInTheDocument();
+
+  await expect.element(composer).toHaveTextContent("Keep this draft");
+  await expect.element(composer).toHaveFocus();
+  await userEvent.keyboard("{ControlOrMeta>}{Shift>}{Space}{/Shift}{/ControlOrMeta}");
+  const reopenedTextarea = page.getByLabelText("Rule (Markdown)");
+  await expect.element(reopenedTextarea).toBeVisible();
+  await expect.element(reopenedTextarea).toHaveValue("");
+  await page.getByRole("combobox", { name: "Placement" }).click();
+  await page.getByRole("option", { name: /Verifying \(L3\)/ }).click();
+  await expect
+    .element(page.getByRole("combobox", { name: "Placement" }))
+    .toHaveTextContent("Rules › Verifying (L3)");
+  await userEvent.type(reopenedTextarea, "- Keep diffs minimal.");
+  await page.getByRole("button", { name: "Review" }).click();
+  await expect.element(page.getByRole("heading", { name: "Review project rule" })).toBeVisible();
+
+  await expect.element(page.getByText(/before Browser/)).toBeVisible();
+  await expect.element(page.getByText("### Browser", { exact: false }).first()).toBeVisible();
+  await _app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await expect.element(page.getByRole("button", { name: "Save", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toEqual({
+    cwd: PINNED_CWD,
+    relativePath: "AGENTS.md",
+    contents: beforeAgents.replace("### Browser", "- Keep diffs minimal.\n\n### Browser"),
+    ifRevisions: [fileContentRevision(beforeAgents)],
+    rejectSymlinks: true,
+  });
+  expect(dispatchedCommands().filter((c) => c.type === "message.dispatch")).toHaveLength(0);
+
+  // Undo in toast writes back the original text guarded by the saved revision.
+  const undoButton = page.getByRole("button", { name: "Undo" });
+  await expect.element(undoButton).toBeVisible();
+  await undoButton.click();
+  await vi.waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]).toEqual({
+    cwd: PINNED_CWD,
+    relativePath: "AGENTS.md",
+    contents: beforeAgents,
+    ifRevisions: [fileContentRevision(writes[0]!.contents)],
+    rejectSymlinks: true,
+  });
+});
+
+it("project rule keeps the draft on conflict and supports explicit exclusive AGENTS.md creation", async () => {
+  using _style = projectRuleStyles();
+  const THREAD_ID = ThreadId.make("rule-thread-1");
+  const PINNED_CWD = "/workspace/render";
+  appAtomRegistry.set(projectRuleDialogAtom, null);
+  using _env = installFakeEnvironment([threadWithHistory(THREAD_ID, 1)]);
+  let rejectWithConflict = true;
+  let allAbsent = false;
+  const writes: ProjectWriteFileInput[] = [];
+
+  using _reads = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) => {
+    if (!allAbsent && input.relativePath === "AGENTS.md") {
+      const contents = "# Existing\n";
+      return Effect.succeed({
+        relativePath: input.relativePath,
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+        exists: true,
+      });
+    }
+    return Effect.succeed({
+      relativePath: input.relativePath,
+      contents: "",
+      byteLength: 0,
+      truncated: false,
+      exists: false,
+    });
+  });
+  using _writes = answerRpc(WS_METHODS.projectsWriteFile, (input: ProjectWriteFileInput) => {
+    writes.push(input);
+    if (rejectWithConflict) {
+      return Effect.fail(
+        new ProjectWriteFileError({
+          cwd: input.cwd,
+          relativePath: input.relativePath,
+          failure: "changed_on_disk",
+        }),
+      );
+    }
+    return Effect.succeed({ relativePath: input.relativePath });
+  });
+
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${THREAD_ID}`);
+  await expect.element(page.getByText(`Answer 0 for ${THREAD_ID}.`)).toBeVisible();
+  expect(openProjectRuleDialog(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID))).toBe(true);
+
+  const textarea = page.getByLabelText("Rule (Markdown)");
+  await expect.element(textarea).toBeVisible();
+  await userEvent.type(textarea, "- Preserve me on conflict.");
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
+
+  await expect.element(page.getByText(/changed on disk before saving/)).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect
+    .element(page.getByLabelText("Rule (Markdown)"))
+    .toHaveValue("- Preserve me on conflict.");
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // Explicit exclusive creation when all 6 candidates are confirmed absent.
+  allAbsent = true;
+  rejectWithConflict = false;
+  expect(openProjectRuleDialog(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID))).toBe(true);
+  const createOfferButton = page.getByRole("button", { name: "Create AGENTS.md" });
+  await expect.element(createOfferButton).toBeVisible();
+  await createOfferButton.click();
+
+  const createTextarea = page.getByLabelText("Rule (Markdown)");
+  await expect.element(createTextarea).toBeVisible();
+  await userEvent.type(createTextarea, "# Rules\n\n- Brand new file.");
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: "Create AGENTS.md" }).click();
+
+  await vi.waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]).toEqual({
+    cwd: PINNED_CWD,
+    relativePath: "AGENTS.md",
+    contents: "# Rules\n\n- Brand new file.\n",
+    createOnly: true,
+    rejectSymlinks: true,
+  });
+  await expect.element(page.getByRole("button", { name: "Open file" })).toBeVisible();
 });

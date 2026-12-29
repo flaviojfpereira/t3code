@@ -147,6 +147,32 @@ export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileC
   }
 }
 
+export class WorkspaceFileAlreadyExistsError extends Schema.TaggedError<WorkspaceFileAlreadyExistsError>()(
+  "WorkspaceFileAlreadyExistsError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' already exists and was not overwritten: ${this.resolvedPath}`;
+  }
+}
+
+export class WorkspaceSymlinkNotAllowedError extends Schema.TaggedError<WorkspaceSymlinkNotAllowedError>()(
+  "WorkspaceSymlinkNotAllowedError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' traverses a symbolic link and cannot be written: ${this.resolvedPath}`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
@@ -154,6 +180,9 @@ export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceBinaryFileError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
+
+const isWorkspaceFileChangedError = Schema.is(WorkspaceFileChangedError);
+const isWorkspaceSymlinkNotAllowedError = Schema.is(WorkspaceSymlinkNotAllowedError);
 
 export class WorkspaceFileSystem extends Context.Service<
   WorkspaceFileSystem,
@@ -175,6 +204,8 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectWriteFileResult,
       | WorkspaceFileSystemError
       | WorkspaceFileChangedError
+      | WorkspaceFileAlreadyExistsError
+      | WorkspaceSymlinkNotAllowedError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
     >;
@@ -229,21 +260,57 @@ async function restoreStart(
   }
 }
 
+async function hasSymlinkSegment(
+  join: (...parts: ReadonlyArray<string>) => string,
+  realWorkspaceRoot: string,
+  segments: ReadonlyArray<string>,
+): Promise<boolean> {
+  let current = realWorkspaceRoot;
+  for (const segment of segments) {
+    current = join(current, segment);
+    try {
+      const stat = await NodeFSP.lstat(current);
+      if (stat.isSymbolicLink()) return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw error;
+    }
+  }
+  return false;
+}
+
 // Writes in place: a full disk still takes a save that does not grow the file, and hard links and
 // permissions stay. `compared` is the text just read from the file, which saves reading it again.
 async function replaceContents(
   filePath: string,
   contents: string | Uint8Array,
   compared: ProjectReadFileResult | null,
+  guarded?: ProjectWriteFileInput,
 ): Promise<void> {
   const handle = await NodeFSP.open(
     filePath,
     // No O_TRUNC: a write that fails partway has to leave the old text.
     // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-    NodeFS.constants.O_RDWR | NodeFS.constants.O_CREAT | (NodeFS.constants.O_NOFOLLOW ?? 0),
+    NodeFS.constants.O_RDWR |
+      (guarded && compared ? 0 : NodeFS.constants.O_CREAT) |
+      (NodeFS.constants.O_NOFOLLOW ?? 0),
   );
   try {
     const { size } = await handle.stat();
+    if (guarded && compared) {
+      // The path can be replaced while we wait for the lock. Compare the descriptor we will write.
+      if (
+        size !== compared.byteLength ||
+        new TextDecoder().decode(await readStart(handle, size)) !== compared.contents
+      ) {
+        throw new WorkspaceFileChangedError({
+          workspaceRoot: guarded.cwd,
+          relativePath: guarded.relativePath,
+          resolvedPath: filePath,
+        });
+      }
+    }
     const length = Buffer.byteLength(contents);
     const overwritten =
       compared?.byteLength === size
@@ -422,7 +489,7 @@ export const make = Effect.gen(function* () {
           () => Effect.succeed(null),
         ),
       );
-      return { relativePath: requestedPath, realTargetPath, outsideRoot: false };
+      return { relativePath: requestedPath, realTargetPath, outsideRoot: false, isSymlink: false };
     }
 
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
@@ -450,7 +517,40 @@ export const make = Effect.gen(function* () {
       ),
     );
     if (realWorkspaceRoot === null) {
-      return { relativePath: target.relativePath, realTargetPath: null, outsideRoot: false };
+      return {
+        relativePath: target.relativePath,
+        realTargetPath: null,
+        outsideRoot: false,
+        isSymlink: false,
+      };
+    }
+    const isSymlink =
+      input.checkSymlink === true
+        ? yield* Effect.tryPromise({
+            try: () =>
+              hasSymlinkSegment(
+                path.join,
+                realWorkspaceRoot,
+                path.relative(path.resolve(input.cwd), target.absolutePath).split(path.sep),
+              ),
+            catch: (cause) =>
+              new WorkspaceFileSystemOperationError({
+                workspaceRoot: input.cwd,
+                relativePath: input.relativePath,
+                resolvedPath: target.absolutePath,
+                operationPath: target.absolutePath,
+                operation: "stat",
+                cause,
+              }),
+          })
+        : false;
+    if (isSymlink) {
+      return {
+        relativePath: target.relativePath,
+        realTargetPath: null,
+        outsideRoot: false,
+        isSymlink,
+      };
     }
     const resolved = yield* Effect.tryPromise({
       try: async () => {
@@ -506,6 +606,7 @@ export const make = Effect.gen(function* () {
       relativePath: target.relativePath,
       realTargetPath: resolved.exists ? resolved.realTargetPath : null,
       outsideRoot,
+      isSymlink,
     };
   });
 
@@ -520,6 +621,7 @@ export const make = Effect.gen(function* () {
       byteLength: 0,
       truncated: false,
       exists: false,
+      ...(target.isSymlink ? { isSymlink: true } : {}),
     };
     const realTargetPath = target.realTargetPath;
     if (realTargetPath === null) return absentResult;
@@ -622,7 +724,9 @@ export const make = Effect.gen(function* () {
             contents,
             byteLength: truncated ? stat.size : offset,
             truncated,
-            ...(target.outsideRoot ? { readOnly: true } : {}),
+            ...(target.outsideRoot || (input.checkSymlink && (stat.mode & 0o222) === 0)
+              ? { readOnly: true }
+              : {}),
           };
         }),
       (handle) =>
@@ -744,15 +848,22 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
       });
     }
-    return { relativePath: target.relativePath, realTargetPath };
+    if (input.rejectSymlinks && namedTargetPath !== realTargetPath) {
+      return yield* new WorkspaceSymlinkNotAllowedError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+      });
+    }
+    return { relativePath: target.relativePath, realTargetPath, realWorkspaceRoot, segments };
   });
 
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
-    target: { readonly relativePath: string; readonly realTargetPath: string },
+    target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
     replacesFile: boolean,
   ) {
-    const realTargetPath = target.realTargetPath;
+    const { realTargetPath } = target;
     const base64 = input.encoding === "base64";
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
@@ -765,10 +876,12 @@ export const make = Effect.gen(function* () {
     let compared: ProjectReadFileResult | null = null;
     if (input.ifRevisions !== undefined) {
       // The text to write is fine too: another client, or a save whose answer got lost, wrote it.
-      const accepted = [...input.ifRevisions, fileContentRevision(input.contents)];
+      const accepted = input.rejectSymlinks
+        ? input.ifRevisions
+        : [...input.ifRevisions, fileContentRevision(input.contents)];
       compared = yield* readTarget(
         { ...input, allowMissing: true },
-        { ...target, outsideRoot: false },
+        { ...target, outsideRoot: false, isSymlink: false },
         SAVE_COMPARE_MAX_BYTES,
       ).pipe(Effect.catchTags({ WorkspaceBinaryFileError: () => Effect.succeed(null) }));
       if (
@@ -799,20 +912,54 @@ export const make = Effect.gen(function* () {
       ),
     );
     yield* Effect.tryPromise({
-      try: () =>
-        base64
-          ? // `compared` holds base64 text here, not what is in the file.
-            replaceContents(realTargetPath, decodeBase64(input.contents), null)
-          : replaceContents(realTargetPath, contents, compared),
-      catch: (cause) =>
-        new WorkspaceFileSystemOperationError({
+      try: async () => {
+        if (
+          input.rejectSymlinks &&
+          (await hasSymlinkSegment(path.join, target.realWorkspaceRoot, target.segments))
+        ) {
+          throw new WorkspaceSymlinkNotAllowedError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+          });
+        }
+        const data = base64 ? decodeBase64(input.contents) : contents;
+        // Never unlink on failure: another writer might already own the name.
+        if (input.createOnly) return NodeFSP.writeFile(realTargetPath, data, { flag: "wx" });
+        return replaceContents(
+          realTargetPath,
+          data,
+          base64 ? null : compared,
+          input.rejectSymlinks ? input : undefined,
+        );
+      },
+      catch: (cause) => {
+        if (isWorkspaceFileChangedError(cause) || isWorkspaceSymlinkNotAllowedError(cause))
+          return cause;
+        const code = (cause as NodeJS.ErrnoException | null)?.code;
+        if (input.createOnly === true && code === "EEXIST") {
+          return new WorkspaceFileAlreadyExistsError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+          });
+        }
+        if (input.rejectSymlinks === true && code === "ELOOP") {
+          return new WorkspaceSymlinkNotAllowedError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+          });
+        }
+        return new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
           relativePath: input.relativePath,
           resolvedPath: realTargetPath,
           operationPath: realTargetPath,
           operation: "write-file",
           cause,
-        }),
+        });
+      },
       // An interrupted write goes on in the OS, so the lock is kept until it is done.
     }).pipe(Effect.uninterruptible);
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
@@ -831,7 +978,7 @@ export const make = Effect.gen(function* () {
   const inodeLocks = yield* KeyedLock.make<string>();
   const saveTarget = Effect.fn("WorkspaceFileSystem.saveTarget")(function* (
     input: ProjectWriteFileInput,
-    target: { readonly relativePath: string; readonly realTargetPath: string },
+    target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
   ) {
     const info = yield* fileSystem.stat(target.realTargetPath).pipe(Effect.option);
     const write = writeTarget(input, target, Option.isSome(info));

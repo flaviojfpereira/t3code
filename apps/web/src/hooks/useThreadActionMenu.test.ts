@@ -74,6 +74,10 @@ vi.mock("../state/entities", () => ({
   }),
   readProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
+vi.mock("../state/projectRule", () => ({
+  canAddProjectRuleForThread: () => false,
+  openProjectRuleDialog: () => recordEffect("add-project-rule"),
+}));
 vi.mock("../state/threadWorkspace", () => ({
   openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
   canMoveThreadWorkspace: ({ environmentId }: { environmentId: string }) =>

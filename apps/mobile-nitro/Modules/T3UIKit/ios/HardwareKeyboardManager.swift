@@ -57,6 +57,8 @@ public final class T3HardwareKeyboardManager {
     add("palettePrevious", UIKeyCommand.inputUpArrow, [], "Previous Result")
     add("paletteSubmit", "\r", [], "Select Result")
     add("paletteDismiss", UIKeyCommand.inputEscape, [], "Close Command Palette")
+    add("ruleSubmit", "\r", .command, "Review or Save Project Rule")
+    add("ruleBack", UIKeyCommand.inputEscape, [], "Back")
     add("back", "[", .command, "Back")
     add("files", "f", [.command, .shift], "Open Files")
     add("terminal", "t", [.command, .shift], "Open Terminal")
@@ -78,7 +80,7 @@ public final class T3HardwareKeyboardManager {
       let id = command.propertyList as? String, enabledCommands.contains(id)
     else { return false }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
-      || id == "paletteSubmit" || id == "paletteDismiss",
+      || id == "paletteSubmit" || id == "paletteDismiss" || id == "ruleSubmit" || id == "ruleBack",
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil
     {

@@ -259,6 +259,10 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly threadId: ThreadId;
     readonly mode: "project" | "scratch";
   };
+  ThreadProjectRule: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+  };
   ThreadWorkspaceFolder: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;

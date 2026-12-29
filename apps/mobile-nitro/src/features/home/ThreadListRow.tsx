@@ -55,6 +55,7 @@ import {
   MOBILE_DEFAULT_STORED_LAYOUT,
   type SidebarRowLayout,
 } from "@t3tools/client-runtime/thread-row-layout";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -78,7 +79,7 @@ import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
@@ -1399,6 +1400,12 @@ function ThreadListRowView(props: ThreadRowData) {
           threadId: thread.id,
         });
         return;
+      case "add-project-rule":
+        navigation.push("ThreadProjectRule", {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        });
+        return;
       case "move-workspace":
         navigation.push("ThreadWorkspace", {
           environmentId: thread.environmentId,
@@ -1480,6 +1487,14 @@ function ThreadListRowView(props: ThreadRowData) {
     const moveWorkspacePermitted = appAtomRegistry.get(
       projectEnvironment.moveThreadWorkspace.permissionAtom(thread.environmentId),
     );
+    const writeFilePermitted = appAtomRegistry.get(
+      projectEnvironment.writeFile.permissionAtom(thread.environmentId),
+    );
+    const canAddProjectRule =
+      writeFilePermitted &&
+      readEnvironmentScope(thread.environmentId, AuthFilesystemReadScope) &&
+      config?.environment.capabilities.projectFileWriteGuards === true &&
+      thread.archivedAt === null;
     const canMoveWorkspace =
       moveWorkspacePermitted &&
       config?.environment.capabilities.threadWorkspaceMoves === true &&
@@ -1507,6 +1522,7 @@ function ThreadListRowView(props: ThreadRowData) {
       canMoveDown: item.canMoveDown,
       canShareWithGuest: canShareWithGuest(sharePermitted, config),
       canMoveWorkspace,
+      canAddProjectRule,
       canContinueElsewhere,
       canTurnIntoProject:
         thread.lineage.sideChat !== true &&
@@ -2000,6 +2016,7 @@ function threadRowMenu(input: {
   readonly canMoveDown: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveWorkspace: boolean;
+  readonly canAddProjectRule?: boolean;
   readonly canContinueElsewhere: boolean;
   readonly canTurnIntoProject: boolean;
   readonly canGroupThreads: boolean;
@@ -2137,6 +2154,15 @@ function threadRowMenu(input: {
   const groupsUnderMore = Platform.OS === "ios";
   const organizeBase: RowMenuAction[] = [
     ...(groupsUnderMore ? [] : groupMenuItems),
+    ...(input.canAddProjectRule
+      ? [
+          {
+            id: "add-project-rule",
+            title: m(msg("Add project rule…")),
+            image: "doc.badge.plus",
+          },
+        ]
+      : []),
     ...(input.canMoveWorkspace
       ? [
           {

@@ -86,6 +86,7 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { useCanAddProjectRule } from "../thread/ThreadProjectRuleSheet.tsx";
 import { useCanMoveThreadWorkspace } from "../thread/useThreadWorkspace.ts";
 import { startTriage } from "../triage/useStartTriage.ts";
 import {
@@ -133,6 +134,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   terminal: "terminal",
   review: "doc.plaintext",
   copyThreadReference: "link",
+  addProjectRule: "doc.badge.plus",
   shareWithGuest: "person.badge.plus",
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
@@ -388,6 +390,7 @@ function OpenCommandPaletteContent() {
     (config) => canShareWithGuest(guestSharePermitted, config ?? undefined),
   );
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const canAddProjectRule = useCanAddProjectRule(activeThreadRef?.environmentId ?? null);
 
   const contentMatchByKey = useMemo(
     () =>
@@ -582,6 +585,15 @@ function OpenCommandPaletteContent() {
           run: () => runCommand(command),
         })),
       );
+      if (canAddProjectRule && activeThread != null) {
+        actions.push({
+          key: "addProjectRule",
+          kind: "action",
+          title: m(msg("Add project rule")),
+          searchTerms: ["rule", "project rule", "agents", "claude", "gemini", "copilot"],
+          run: () => runCommand("addProjectRule"),
+        });
+      }
       if (shareWithGuestAllowed) {
         actions.push({
           key: "shareWithGuest",
@@ -671,6 +683,7 @@ function OpenCommandPaletteContent() {
     activeThreadRef,
     boringSidebarEnabled,
     canMoveWorkspace,
+    canAddProjectRule,
     shareWithGuestAllowed,
     canTriage,
     labelByEnvironmentId,

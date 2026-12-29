@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -906,6 +907,138 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(yield* fileSystem.readFileString(path.join(cwd, relativePath))).toBe("ok\n");
         }
       }),
+    );
+
+    it.effect("rejects stale rule saves and undo after a concurrent edit", () =>
+      Effect.gen(function* () {
+        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const target = { cwd, relativePath: "AGENTS.md" };
+        const before = "before\n";
+        const saved = "saved\n";
+        yield* writeTextFile(cwd, target.relativePath, before);
+        const change = (expected: string, contents: string) =>
+          service.writeFile({
+            ...target,
+            contents,
+            rejectSymlinks: true,
+            ifRevisions: [fileContentRevision(expected)],
+          });
+        yield* change(before, saved);
+        yield* service.writeFile({ ...target, contents: "other\n" });
+        for (const attempt of [change(before, saved), change(saved, before)]) {
+          expect(yield* Effect.flip(attempt)).toBeInstanceOf(
+            WorkspaceFileSystem.WorkspaceFileChangedError,
+          );
+        }
+        expect((yield* service.readFile(target)).contents).toBe("other\n");
+      }),
+    );
+
+    it.effect("creates a file exclusively when createOnly is set and races safely", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+
+        const attempts = yield* Effect.forEach(
+          ["first\n", "second\n"],
+          (contents) =>
+            Effect.exit(
+              workspaceFileSystem.writeFile({
+                cwd,
+                relativePath: "AGENTS.md",
+                contents,
+                createOnly: true,
+                rejectSymlinks: true,
+              }),
+            ),
+          { concurrency: "unbounded" },
+        );
+        expect(attempts.filter(Exit.isSuccess)).toHaveLength(1);
+        const failed = attempts.find(Exit.isFailure);
+        expect(failed ? Cause.squash(failed.cause) : null).toBeInstanceOf(
+          WorkspaceFileSystem.WorkspaceFileAlreadyExistsError,
+        );
+        const winner = Exit.isSuccess(attempts[0]!) ? "first\n" : "second\n";
+        expect(yield* fileSystem.readFileString(path.join(cwd, "AGENTS.md"))).toBe(winner);
+
+        const secondAttempt = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "AGENTS.md",
+            contents: "overwrite\n",
+            createOnly: true,
+            rejectSymlinks: true,
+          })
+          .pipe(Effect.flip);
+        expect(secondAttempt).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileAlreadyExistsError);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "AGENTS.md"))).toBe(winner);
+      }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "flags symlink paths on read and rejects symlink targets or parents when rejectSymlinks is set",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "AGENTS.md", "# Rules\n");
+          yield* writeTextFile(cwd, "real-claude/CLAUDE.md", "# Claude\n");
+          yield* fileSystem.symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
+          yield* fileSystem.symlink("real-claude", path.join(cwd, ".claude"));
+
+          const regularRead = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "AGENTS.md",
+            allowMissing: true,
+            checkSymlink: true,
+          });
+          expect(regularRead.isSymlink).toBeUndefined();
+
+          const defaultRead = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "CLAUDE.md",
+            allowMissing: true,
+          });
+          expect(defaultRead.isSymlink).toBeUndefined();
+
+          const fileLinkRead = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "CLAUDE.md",
+            allowMissing: true,
+            checkSymlink: true,
+          });
+          expect(fileLinkRead.isSymlink).toBe(true);
+
+          const dirLinkRead = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: ".claude/CLAUDE.md",
+            allowMissing: true,
+            checkSymlink: true,
+          });
+          expect(dirLinkRead.isSymlink).toBe(true);
+
+          for (const relativePath of ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/new.md"]) {
+            const error = yield* workspaceFileSystem
+              .writeFile({
+                cwd,
+                relativePath,
+                contents: "# Nope\n",
+                rejectSymlinks: true,
+              })
+              .pipe(Effect.flip);
+            expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceSymlinkNotAllowedError);
+          }
+          expect(yield* fileSystem.readFileString(path.join(cwd, "AGENTS.md"))).toBe("# Rules\n");
+          expect(yield* fileSystem.readFileString(path.join(cwd, "real-claude/CLAUDE.md"))).toBe(
+            "# Claude\n",
+          );
+          expect(yield* fileSystem.exists(path.join(cwd, "real-claude/new.md"))).toBe(false);
+        }),
     );
   });
 });

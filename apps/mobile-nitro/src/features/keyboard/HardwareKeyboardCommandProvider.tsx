@@ -162,6 +162,8 @@ export function HardwareKeyboardCommandProvider() {
         openTabDetail("Chats", "ThreadTerminal", activeThreadRef);
       } else if (command === "review" && activeRoute.name !== "ThreadReview") {
         openTabDetail("Chats", "ThreadReview", activeThreadRef);
+      } else if (command === "addProjectRule") {
+        openTabDetail("Chats", "ThreadProjectRule", activeThreadRef);
       }
     },
     [activeRoute.name, activeThreadRef, copyTarget],

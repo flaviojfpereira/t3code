@@ -1707,7 +1707,8 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           KeyEvent.KEYCODE_DPAD_DOWN -> "paletteNext"
           KeyEvent.KEYCODE_DPAD_UP -> "palettePrevious"
           KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmit"
-          KeyEvent.KEYCODE_ESCAPE -> "paletteDismiss"
+          KeyEvent.KEYCODE_ESCAPE ->
+            if (enabledHardwareCommands.contains("paletteDismiss")) "paletteDismiss" else "ruleBack"
           else -> null
         }
       }
@@ -1730,6 +1731,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
         }
       }
       return when (event.keyCode) {
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "ruleSubmit"
         KeyEvent.KEYCODE_K -> "commandPalette"
         KeyEvent.KEYCODE_N -> "newTask"
         KeyEvent.KEYCODE_F -> "focusSearch"

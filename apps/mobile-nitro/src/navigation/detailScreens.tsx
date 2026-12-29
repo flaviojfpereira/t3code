@@ -51,6 +51,7 @@ import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScree
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
+import { ThreadProjectRuleSheet } from "../features/thread/ThreadProjectRuleSheet.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
 import { WorkflowsScreen } from "../features/workflows/WorkflowsScreen.tsx";
 import { WorkflowRunScreen } from "../features/workflows/WorkflowRunScreen.tsx";
@@ -324,6 +325,11 @@ export function detailScreens(m: MessageResolver) {
               ? m(msg("Continue without project"))
               : m(msg("Move thread to project")),
         })}
+      />
+      <DetailStack.Screen
+        name="ThreadProjectRule"
+        component={ThreadProjectRuleSheet}
+        options={{ title: m(msg("Add project rule")) }}
       />
       <DetailStack.Screen
         name="ThreadWorkspaceFolder"

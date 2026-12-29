@@ -6,6 +6,7 @@ import {
   CircleCheckIcon,
   ClockIcon,
   CopyIcon,
+  FilePlusIcon,
   FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
@@ -42,6 +43,7 @@ const ICONS: Record<string, LucideIcon> = {
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
   copy: CopyIcon,
+  "file-plus": FilePlusIcon,
   folder: FolderIcon,
   "folder-plus": FolderPlusIcon,
   "git-branch": GitBranchIcon,
@@ -68,6 +70,17 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
+  "add-project-rule": [
+    "rule",
+    "project rule",
+    "quick rule",
+    "agents",
+    "claude",
+    "gemini",
+    "copilot",
+    "instructions",
+    "markdown",
+  ],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */
