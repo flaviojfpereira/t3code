@@ -514,10 +514,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     linkedEnvironments: useLinkedEnvironments(props.environmentId),
     currentThreadId: props.selectedThread.id,
     projectCwd: props.projectCwd,
+    projectId: props.selectedThread.projectId,
     pullRequestProjectId: props.serverConfig ? (project?.id ?? null) : null,
     pullRequestRepository: project?.repositoryIdentity?.displayName ?? null,
     threadPullRequests: props.selectedThread.pullRequests,
     selectedProviderStatus,
+    serverSettings: props.serverConfig?.settings ?? null,
+    managedPolicy: props.serverConfig?.managedPolicy,
+    threadToolOverrides: props.selectedThread.source.toolOverrides,
     hasThread: !props.isDraft,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,
@@ -659,7 +663,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !isEditorLocked &&
     composerMenu.trigger !== null &&
     composerMenu.trigger !== undefined &&
-    (composerMenu.items.length > 0 || composerMenu.trigger.kind === "pull-request");
+    (composerMenu.items.length > 0 ||
+      composerMenu.trigger.kind === "pull-request" ||
+      composerMenu.otherAgentSkillsNotice !== null);
   const dictationError =
     voiceInput.state.phase === "error" &&
     (!showsCommandMenu || voiceInput.state.errorCode !== "no-speech") ? (
@@ -1020,6 +1026,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   triggerKind={composerMenu.trigger.kind}
                   isLoading={composerMenu.isLoading}
                   error={composerMenu.error}
+                  otherAgentSkillsNotice={composerMenu.otherAgentSkillsNotice}
+                  otherAgentSkillsStatus={composerMenu.otherAgentSkillsStatus}
                   onSelect={async (item) => {
                     if (
                       !showDictationLevel &&

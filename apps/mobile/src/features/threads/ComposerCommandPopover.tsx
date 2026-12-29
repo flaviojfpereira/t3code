@@ -1,5 +1,6 @@
 import {
   resolveProviderSkillSourceKind,
+  type OtherAgentItem,
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -82,6 +83,7 @@ export type ComposerCommandItem =
       readonly label: string;
       readonly description: string;
     }
+  | OtherAgentItem
   | {
       readonly id: string;
       readonly type: "model";
@@ -96,6 +98,8 @@ interface ComposerCommandPopoverProps {
   readonly triggerKind: ComposerTriggerKind | null;
   readonly isLoading: boolean;
   readonly error?: string | null;
+  readonly otherAgentSkillsNotice?: string | null;
+  readonly otherAgentSkillsStatus?: string | null;
   readonly onSelect: (item: ComposerCommandItem) => void;
 }
 
@@ -136,6 +140,10 @@ function itemIcon(item: ComposerCommandItem, m: M): AppSymbolName | null {
       return "terminal";
     case "skill":
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
+    case "other-agent-search":
+      return item.retry ? "arrow.clockwise" : "magnifyingglass";
+    case "other-agent-skill":
+      return "folder";
     case "path":
     case "model":
       return null;
@@ -225,25 +233,43 @@ const CommandRow = memo(function CommandRow(props: {
           type="monochrome"
         />
       ) : null}
-      <Text
-        className={cn(
-          "shrink-0 text-base font-t3-medium text-foreground",
-          props.item.type === "thread" && "max-w-[45%]",
-        )}
-        numberOfLines={1}
-      >
-        {props.isSlashSkill && props.item.type === "skill" ? (
-          <>
-            <Text className="text-foreground-muted">skill:</Text>
-            {formatProviderSkillDisplayName(props.item.skill)}
-          </>
-        ) : (
-          props.item.label
-        )}
-      </Text>
-      {props.item.description ? (
+      {props.item.type === "other-agent-skill" ? (
+        <View className="min-w-0 flex-1">
+          <Text className="text-base font-t3-medium text-foreground" numberOfLines={1}>
+            {props.item.label}
+          </Text>
+          <Text className="text-xs text-foreground-muted">{props.item.description}</Text>
+        </View>
+      ) : (
+        <Text
+          className={cn(
+            "shrink-0 text-base font-t3-medium text-foreground",
+            props.item.type === "thread" && "max-w-[45%]",
+          )}
+          numberOfLines={1}
+        >
+          {props.isSlashSkill && props.item.type === "skill" ? (
+            <>
+              <Text className="text-foreground-muted">skill:</Text>
+              {formatProviderSkillDisplayName(props.item.skill)}
+            </>
+          ) : (
+            props.item.label
+          )}
+        </Text>
+      )}
+      {props.item.type !== "other-agent-skill" && props.item.description ? (
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
           {props.item.description}
+        </Text>
+      ) : null}
+      {props.item.type === "other-agent-skill" ? (
+        <Text className="shrink-0 text-xs font-t3-medium text-foreground-muted" numberOfLines={1}>
+          {m(msg("Insert instructions"))}
+        </Text>
+      ) : props.item.type === "other-agent-search" && props.item.retry ? (
+        <Text className="shrink-0 text-xs font-t3-medium text-foreground-muted" numberOfLines={1}>
+          {m(msg({ context: "verb, retries skill scan" })`Retry`)}
         </Text>
       ) : null}
     </Pressable>
@@ -274,6 +300,21 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
           <Text className="text-3xs font-t3-bold tracking-[0.8px] text-foreground-muted">
             {label.toUpperCase()}
           </Text>
+        </View>
+      ) : null}
+      {props.otherAgentSkillsNotice ? (
+        <View
+          className="flex-row items-center justify-between gap-2 border-border px-3.5 py-1.5"
+          style={{ borderBottomWidth: StyleSheet.hairlineWidth }}
+        >
+          <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={2}>
+            {props.otherAgentSkillsNotice}
+          </Text>
+          {props.otherAgentSkillsStatus ? (
+            <Text className="shrink-0 text-xs text-foreground-tertiary" numberOfLines={1}>
+              {props.otherAgentSkillsStatus}
+            </Text>
+          ) : null}
         </View>
       ) : null}
       {props.items.length > MAX_PLAIN_ROWS ? (

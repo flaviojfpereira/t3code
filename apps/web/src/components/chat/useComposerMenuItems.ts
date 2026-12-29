@@ -35,6 +35,7 @@ import {
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
+  type OtherAgentSkillMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
@@ -93,6 +94,7 @@ export function useComposerMenuItems({
   selectedProviderSlashCommands,
   showSkillsInSlashMenu,
   workspaceSkillsScanning,
+  otherSkills,
   questionAttachmentTarget,
   modelMentions,
 }: {
@@ -116,6 +118,7 @@ export function useComposerMenuItems({
   readonly selectedProviderSlashCommands: ServerProvider["slashCommands"];
   readonly showSkillsInSlashMenu: boolean;
   readonly workspaceSkillsScanning: boolean;
+  readonly otherSkills?: OtherAgentSkillMenu;
   readonly questionAttachmentTarget: DraftId | null;
   readonly modelMentions: {
     readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
@@ -392,7 +395,10 @@ export function useComposerMenuItems({
       return dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));
     }
     if (composerTrigger.kind === "skill") {
-      return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({
+      const ownItems: ComposerCommandItem[] = searchProviderSkills(
+        selectedProviderSkills,
+        composerTrigger.query,
+      ).map((skill) => ({
         id: `skill:${selectedProvider}:${skill.name}`,
         type: "skill" as const,
         provider: selectedProvider,
@@ -403,6 +409,7 @@ export function useComposerMenuItems({
           skill.description ??
           (skill.scope ? gt`${{ scope: skill.scope }} skill` : gt`Run provider skill`),
       }));
+      return otherSkills ? [...ownItems, ...otherSkills.items] : ownItems;
     }
     if (
       composerTrigger.kind === "pull-request" &&
@@ -483,7 +490,7 @@ export function useComposerMenuItems({
   const isLoading =
     (composerTriggerKind === "path" && workspaceEntries.isPending) ||
     ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
-      workspaceSkillsScanning) ||
+      (workspaceSkillsScanning || otherSkills?.scanning === true)) ||
     (composerTriggerKind === "pull-request" &&
       pullRequestProjectId !== null &&
       pullRequestRepository !== null &&
@@ -493,6 +500,9 @@ export function useComposerMenuItems({
         exactPullRequestLookup.isPending));
   const emptyState = (() => {
     if (composerTriggerKind === "skill") {
+      if (otherSkills?.open) {
+        return gt`No matching project skills reported by other agents.`;
+      }
       return gt`No skills found. Try / to browse provider commands.`;
     }
     if (composerTriggerKind === "pull-request") {

@@ -37,7 +37,11 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
+} from "@t3tools/contracts/auth";
 import type {
   EnvironmentId,
   ProjectId,
@@ -349,8 +353,12 @@ import {
 import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
+  type OtherAgentSearch,
+  hasOtherAgentSkill,
+  scanOtherAgentSkills,
   providerSkillHasFile,
   providerSkillInstructions,
+  otherAgentSkillMenu,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -1332,6 +1340,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : undefined))
     : undefined;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   // One object per open, so a late close from an earlier wizard cannot clear a newer one.
   const [addProviderRequest, setAddProviderRequest] = useState<{
     environmentId: EnvironmentId;
@@ -1583,6 +1592,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const [skillSearch, setSkillSearch] = useState<OtherAgentSearch | null>(null);
+  const isColonSkillTrigger =
+    composerTrigger?.kind === "skill" &&
+    (activePendingProgress?.customAnswer ?? prompt)[composerTrigger.rangeStart] === ":";
+  const otherSkills =
+    isColonSkillTrigger && canReadFiles
+      ? otherAgentSkillMenu({
+          environmentId,
+          cwd: gitCwd,
+          projectId: activeProjectId,
+          draftKey: attachmentTargetKey,
+          rangeStart: composerTrigger.rangeStart,
+          query: composerTrigger.query,
+          providers: providerStatuses,
+          selectedInstanceId,
+          settings,
+          managedPolicy,
+          threadToolOverrides: activeThread?.source.toolOverrides,
+          search: skillSearch,
+          resolve: m,
+        })
+      : null;
+  if (skillSearch && !otherSkills?.open) setSkillSearch(null);
   const {
     items: composerMenuItems,
     settledTrigger: settledComposerTrigger,
@@ -1605,14 +1637,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     compactSlashCommandAvailable,
     slashCommandAtPromptStart,
     selectedProvider,
-    selectedProviderSkills:
-      composerTrigger &&
-      (activePendingProgress?.customAnswer ?? prompt)[composerTrigger.rangeStart] === ":"
-        ? selectedProviderSkills.filter(providerSkillHasFile)
-        : selectedProviderSkills,
+    selectedProviderSkills: isColonSkillTrigger
+      ? selectedProviderSkills.filter(providerSkillHasFile)
+      : selectedProviderSkills,
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
     workspaceSkillsScanning,
+    otherSkills,
     questionAttachmentTarget,
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
   });
@@ -1625,7 +1656,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const composerMenuOpen = isComposerMenuShown(composerTrigger, composerMenuItems.length);
   const composerMenuSearchKey = composerTrigger
-    ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
+    ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}:${otherSkills?.open ? "other" : "own"}`
     : null;
   const activeComposerMenuItemId = resolveComposerMenuActiveItemId({
     items: composerMenuItems,
@@ -2645,6 +2676,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       targetKey: string;
       prompt: string;
       trigger: ComposerTrigger;
+      sourceKey?: string | undefined;
       instructions: string | null;
     }) => {
       if (
@@ -2652,6 +2684,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         input.sessionKey !== `${environmentId}:${gitCwd}:${composerSessionKey}` ||
         input.targetKey !== attachmentTargetKey ||
         promptRef.current !== input.prompt
+      )
+        return;
+      if (
+        input.sourceKey !== undefined &&
+        (!readEnvironmentScope(environmentId, AuthFilesystemReadScope) ||
+          !hasOtherAgentSkill(otherSkills, input.sourceKey))
       )
         return;
       const selection = composerEditorRef.current.readSelectionRange();
@@ -2813,18 +2851,39 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return;
     }
-    if (item.type === "skill") {
+    if (item.type === "other-agent-search") {
+      if (
+        snapshot.value[trigger.rangeStart] !== ":" ||
+        !readEnvironmentScope(environmentId, AuthFilesystemReadScope)
+      )
+        return;
+      setComposerHighlightedItemId(null);
+      scanOtherAgentSkills(
+        appAtomRegistry,
+        serverEnvironment.refreshProviders,
+        otherSkills,
+        item,
+        setSkillSearch,
+      );
+      return;
+    }
+    if (item.type === "skill" || item.type === "other-agent-skill") {
       if (snapshot.value[trigger.rangeStart] === ":") {
         if (!environmentId || !gitCwd) return;
+        const other = item.type === "other-agent-skill" ? item : undefined;
+        if (
+          other &&
+          (!readEnvironmentScope(environmentId, AuthFilesystemReadScope) ||
+            !hasOtherAgentSkill(otherSkills, other.sourceKey))
+        )
+          return;
         const workKey = attachmentTargetKey;
         if (pendingDraftWork.has(workKey)) return;
+        const relativePath = item.type === "skill" ? item.skill.path : item.relativePath;
         void pendingDraftWork.readSkillText(workKey, async () => {
           const result = await executeAtomQuery(
             appAtomRegistry,
-            projectEnvironment.readFile({
-              environmentId,
-              input: { cwd: gitCwd, relativePath: item.skill.path },
-            }),
+            projectEnvironment.readFile({ environmentId, input: { cwd: gitCwd, relativePath } }),
             { refresh: true, signal: AbortSignal.timeout(15_000) },
           );
           insertSkillText({
@@ -2832,12 +2891,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             targetKey: workKey,
             prompt: snapshot.value,
             trigger,
+            sourceKey: other?.sourceKey,
             instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+              result._tag === "Success"
+                ? providerSkillInstructions(result.value, other?.relativePath)
+                : null,
           });
         });
         return;
       }
+      if (item.type !== "skill") return;
       const replacement = `$${item.skill.name} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
@@ -5359,6 +5422,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isLoading={isComposerMenuLoading}
                   triggerKind={composerTriggerKind}
                   emptyStateText={composerMenuEmptyState}
+                  otherAgentSkillsNotice={
+                    otherSkills?.open
+                      ? gt`Text only · scripts and assets stay in the source folder`
+                      : null
+                  }
+                  otherAgentSkillsStatus={
+                    otherSkills?.scanning ? gt`Searching other agents...` : null
+                  }
                   activeItemId={activeComposerMenuItem?.id ?? null}
                   onHighlightedItemChange={onComposerMenuItemHighlightedStable}
                   onSelect={onSelectComposerItemStable}

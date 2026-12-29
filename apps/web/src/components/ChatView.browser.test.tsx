@@ -1999,3 +1999,125 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   // regression: #67468
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
 });
+
+it("cross-provider :skill search retries an expired scan and inserts only fresh, editable project text", async () => {
+  const projectId = ProjectId.make("project-cross-skill");
+  const cwd = "/workspace/cross-skill";
+  const relativePath = ".claude/skills/review/SKILL.md";
+  const skill = { name: "review", path: `${cwd}/${relativePath}`, scope: "project", enabled: true };
+  const claude = {
+    ...CLAUDE_PROVIDER,
+    displayName: "Claude",
+    workspaceSnapshots: [
+      { cwd, checkedAt: "2000-01-01T00:00:00.000Z", slashCommands: [], skills: [skill] },
+    ],
+    skills: [{ ...skill, path: `${cwd}/machine/SKILL.md` }],
+  };
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: projectId, title: "cross-skill" }],
+    providers: [CODEX_PROVIDER, claude],
+  });
+  const scans: string[] = [];
+  using _refresh = answerRpc(
+    WS_METHODS.serverRefreshProviders,
+    (input: { instanceId: string; cwd: string }) => {
+      if (input.instanceId !== claude.instanceId) return Effect.succeed({ providers: [] });
+      scans.push(input.cwd);
+      if (scans.length === 1) return Effect.fail(new LaunchRefused());
+      return Effect.succeed({
+        providers: [
+          {
+            ...claude,
+            workspaceSnapshots: [
+              { cwd, checkedAt: "2099-01-01T00:00:00.000Z", slashCommands: [], skills: [skill] },
+            ],
+          },
+        ],
+      });
+    },
+  );
+  const reads: string[] = [];
+  let body = "Check edge cases.";
+  let readOnly = false;
+  using _readFile = answerRpc(WS_METHODS.projectsReadFile, (input: { relativePath: string }) => {
+    if (input.relativePath === "t3.json")
+      return Effect.succeed({
+        relativePath: input.relativePath,
+        contents: "",
+        byteLength: 0,
+        truncated: false,
+        exists: false,
+      });
+    reads.push(input.relativePath);
+    const contents = `---\nname: review\n---\n${body}\n`;
+    return Effect.promise(() =>
+      Promise.resolve({
+        relativePath: input.relativePath,
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+        readOnly,
+      }),
+    );
+  });
+  const write = vi.fn(() => Effect.fail(new LaunchRefused()));
+  using _writeFile = answerRpc(WS_METHODS.projectsWriteFile, write);
+  using _settingsWrite = answerRpc(WS_METHODS.serverUpdateSettings, write);
+  const draftId = DraftId.make("draft-cross-skill");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, projectId), draftId, {
+    threadId: ThreadId.make("thread-cross-skill"),
+  });
+  store.setModelSelection(
+    draftId,
+    { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+    { explicit: true },
+  );
+  await page.viewport(1150, 760);
+  await using _app = await openApp(`/draft/${draftId}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(page.getByRole("button", { name: "GPT-5.5", exact: true })).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("Please follow :review");
+  const open = page.getByText("From other agents", { exact: true });
+  const path = page.getByText(relativePath, { exact: true });
+  await expect.element(open).toBeVisible();
+  expect(scans).toEqual([]);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByText("Text only · scripts and assets stay in the source folder"))
+    .toBeVisible();
+  await expect.element(page.getByText("Unknown", { exact: true }).first()).toBeVisible();
+  await userEvent.click(page.getByText("Retry", { exact: true }));
+  await expect.element(path).toBeVisible();
+  await expect.element(page.getByText("Insert instructions", { exact: true })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(editor).toHaveTextContent("Please follow Check edge cases.");
+  await insertText(" Also run lint.");
+  await expect.element(editor).toHaveTextContent("Please follow Check edge cases. Also run lint.");
+  await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(draftId)).not.toContain("Also run lint."));
+
+  body = "Verify all clients.";
+  await insertText(" :review");
+  await userEvent.click(open);
+  await userEvent.click(path);
+  await vi.waitFor(() => expect(readComposerDraftPrompt(draftId)).toContain(body));
+  readOnly = true;
+  await insertText(" :review");
+  await userEvent.click(open);
+  const before = readComposerDraftPrompt(draftId);
+  await userEvent.click(path);
+  await expect
+    .element(
+      page.getByText(
+        "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
+      ),
+    )
+    .toBeVisible();
+  expect(readComposerDraftPrompt(draftId)).toBe(before);
+  expect(reads).toEqual([relativePath, relativePath, relativePath]);
+  expect(scans).toEqual([cwd, cwd]);
+  expect(dispatchedCommands()).toEqual([]);
+  expect(write).not.toHaveBeenCalled();
+});

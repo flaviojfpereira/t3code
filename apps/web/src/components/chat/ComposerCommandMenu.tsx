@@ -2,6 +2,7 @@ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
   resolveProviderSkillSourceKind,
+  type OtherAgentItem,
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -15,6 +16,8 @@ import {
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
+  RefreshCwIcon,
+  SearchIcon,
   SettingsIcon,
   UserRoundIcon,
   type LucideIcon,
@@ -76,6 +79,7 @@ export type ComposerCommandItem =
       label: string;
       description: string;
     }
+  | OtherAgentItem
   | {
       id: string;
       type: "pull-request";
@@ -132,6 +136,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
   emptyStateText?: string;
+  otherAgentSkillsNotice?: string | null;
+  otherAgentSkillsStatus?: string | null;
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
@@ -227,7 +233,12 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
       // aria-activedescendant names the highlighted row even when it is scrolled away.
       props.items.findIndex((item) => item.id === props.activeItemId),
       // Badges make skill rows taller. One measured skill row gives the list the height of the rest.
-      props.items.findIndex((item) => item.type === "skill"),
+      props.items.findIndex(
+        (item) =>
+          item.type === "skill" ||
+          item.type === "other-agent-skill" ||
+          (item.type === "other-agent-search" && item.retry),
+      ),
     ].filter((index) => index >= 0);
   const renderRow = ({ item, index }: { item: ComposerCommandItem; index: number }) => (
     <ComposerCommandMenuItem
@@ -277,6 +288,17 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
           setDescriptionDismissed(true);
         }}
       >
+        {props.otherAgentSkillsNotice ? (
+          <div
+            className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-1.5 text-secondary-label text-2xs"
+            data-slot="other-agent-skills-notice"
+          >
+            <span>{props.otherAgentSkillsNotice}</span>
+            {props.otherAgentSkillsStatus ? (
+              <span className="shrink-0">{props.otherAgentSkillsStatus}</span>
+            ) : null}
+          </div>
+        ) : null}
         {props.items.length > 0 ? (
           <CommandList
             id={props.listId}
@@ -303,7 +325,13 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                   keyExtractor={(item) => item.id}
                   renderItem={renderRow}
                   extraData={renderRow}
-                  getItemType={(item) => (item.type === "skill" ? "skill" : "other")}
+                  getItemType={(item) =>
+                    item.type === "skill" ||
+                    item.type === "other-agent-skill" ||
+                    (item.type === "other-agent-search" && item.retry)
+                      ? "skill"
+                      : "other"
+                  }
                   estimatedItemSize={28}
                   alwaysRender={{ indices: pinnedIndices() }}
                 />
@@ -349,6 +377,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onPointerHighlight: (itemId: string) => void;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
@@ -408,6 +437,15 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         props.onSelect(props.item);
       }}
     >
+      {props.item.type === "other-agent-search" && !props.item.retry ? (
+        <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+      ) : null}
+      {props.item.type === "other-agent-skill" ? (
+        <FolderIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+      ) : null}
+      {props.item.type === "other-agent-search" && props.item.retry ? (
+        <RefreshCwIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+      ) : null}
       {props.item.type === "path" ? (
         <PierreEntryIcon
           pathValue={props.item.path}
@@ -464,7 +502,15 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
               />
             }
           >
-            {props.item.description}
+            {props.item.type === "other-agent-skill" ? (
+              <>
+                <bdi>{props.item.providersLabel}</bdi>
+                {" · "}
+                <span dir="ltr">{props.item.relativePath}</span>
+              </>
+            ) : (
+              props.item.description
+            )}
           </TooltipTrigger>
           <TooltipPopup dir={props.item.type === "path" ? "ltr" : undefined}>
             {props.item.description}
@@ -475,6 +521,14 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             kind={skillSourceKind}
             showSkillSuffix={props.triggerKind === "skill"}
           />
+        ) : props.item.type === "other-agent-skill" ? (
+          <Badge className="ms-auto" variant="secondary">
+            {gt`Insert instructions`}
+          </Badge>
+        ) : props.item.type === "other-agent-search" && props.item.retry ? (
+          <Badge className="ms-auto" variant="secondary">
+            {gt({ context: "verb, retries skill scan" })`Retry`}
+          </Badge>
         ) : null}
       </span>
     </CommandItem>

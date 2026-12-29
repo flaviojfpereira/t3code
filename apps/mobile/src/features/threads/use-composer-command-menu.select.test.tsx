@@ -1,4 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
@@ -40,6 +43,11 @@ vi.mock("../../state/use-composer-drafts", async () => {
 });
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
+const sessionScopes = vi.hoisted(() => ({ canReadFiles: true }));
+vi.mock("../../state/session", () => ({
+  readEnvironmentScope: () => sessionScopes.canReadFiles,
+  useEnvironmentScope: () => sessionScopes.canReadFiles,
+}));
 vi.mock("../../state/server", async () => {
   const { Atom: ReactivityAtom } = await import("effect/reactivity");
   return {
@@ -108,7 +116,9 @@ it.each([":", "$", ":range", ":timeout"])(
           instanceId: "codex",
           driver: "codex",
           slashCommands: [],
-          skills: [{ name: "verify", path: "/skills/verify/SKILL.md", enabled: true }],
+          skills: [
+            { name: "verify", path: "/skills/verify/SKILL.md", scope: "user", enabled: true },
+          ],
         } as unknown as NonNullable<
           Parameters<typeof useComposerCommandMenu>[0]["selectedProviderStatus"]
         >,
@@ -451,4 +461,105 @@ it.each([
   await act(async () => menu?.onSelect(fork));
   expect(consumed).toBe(false);
   act(() => root.unmount());
+});
+
+it("keeps a late project skill read out of a different draft and respects live file access", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const cwd = "/repo";
+  const relativePath = ".claude/skills/review/SKILL.md";
+  const checkedAt = "2099-01-01T00:00:00.000Z";
+  const codex: ServerProvider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: "1",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models: [],
+    skills: [],
+    slashCommands: [],
+    workspaceSnapshots: [{ cwd, checkedAt, skills: [], slashCommands: [] }],
+  };
+  const claude = {
+    ...codex,
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+    workspaceSnapshots: [
+      {
+        cwd,
+        checkedAt,
+        slashCommands: [],
+        skills: [
+          { name: "review", path: cwd + "/" + relativePath, enabled: true, scope: "project" },
+        ],
+      },
+    ],
+  };
+  const draftMessage = "Use :review";
+  const onChangeDraftMessage = vi.fn();
+  const providers = [codex, claude];
+  vi.mocked(serverEnvironment.providersValueAtom).mockReturnValue(Atom.make(providers));
+  vi.mocked(getComposerDraftSnapshot).mockReturnValue({ text: draftMessage, attachments: [] });
+  let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
+  function Probe({ ownerKey }: { ownerKey: string }) {
+    menu = useComposerCommandMenu({
+      draftMessage,
+      ownerKey,
+      environmentId: EnvironmentId.make("remote"),
+      projectCwd: cwd,
+      projectId: ProjectId.make("project"),
+      serverSettings: DEFAULT_SERVER_SETTINGS,
+      selectedProviderStatus: codex,
+      modelProviders: providers,
+      hasThread: true,
+      hasCompactableConversation: false,
+      onChangeDraftMessage,
+      onOpenModelPicker: vi.fn(),
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const renderDraft = (ownerKey: string) =>
+    act(async () => root.render(<Probe ownerKey={ownerKey} />));
+  try {
+    for (const change of ["draft", "permission", "none"]) {
+      await renderDraft(change);
+      const open = menu?.items[0];
+      if (open?.type !== "other-agent-search") throw new Error("Missing other agents");
+      await act(async () => menu?.onSelect(open));
+      const skill = menu?.items[0];
+      if (skill?.type !== "other-agent-skill") throw new Error("Missing project skill");
+      const file = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      vi.mocked(setComposerContextImporting).mockImplementation((_, pending) => {
+        if (!pending) finished.resolve();
+      });
+      vi.mocked(projectEnvironment.readFile).mockReturnValue(
+        Atom.make(
+          Effect.promise(() => file.promise).pipe(
+            Effect.as({ relativePath, contents: "Check", byteLength: 5, truncated: false }),
+          ),
+        ),
+      );
+      await act(async () => menu?.onSelect(skill));
+      expect(projectEnvironment.readFile).toHaveBeenLastCalledWith({
+        environmentId: "remote",
+        input: { cwd, relativePath },
+      });
+      if (change === "draft") await renderDraft("different");
+      if (change === "permission") sessionScopes.canReadFiles = false;
+      await act(async () => {
+        file.resolve();
+        await finished.promise;
+      });
+      sessionScopes.canReadFiles = true;
+      if (change !== "none") expect(onChangeDraftMessage).not.toHaveBeenCalled();
+    }
+    expect(onChangeDraftMessage).toHaveBeenCalledExactlyOnceWith("Use Check\n");
+  } finally {
+    sessionScopes.canReadFiles = true;
+    act(() => root.unmount());
+  }
 });

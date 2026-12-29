@@ -7,9 +7,13 @@ import {
   settleComposerSearch,
 } from "@t3tools/client-runtime/composer-editor/trigger-continuation";
 import * as Dialog from "../../components/ui/Dialog";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { COMPOSER_CONTEXT_MAX_RECORDS } from "@t3tools/contracts/composerContext";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   type ComposerEnvironmentCandidate,
@@ -55,19 +59,15 @@ import {
   type ComposerTrigger,
 } from "@t3tools/shared/composerTrigger";
 import {
-  insertRankedSearchResult,
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "@t3tools/shared/searchRanking";
-import {
-  providerSkillHasFile,
+  type OtherAgentSearch,
+  mobileSkillMatches,
+  hasOtherAgentSkill,
+  scanOtherAgentSkills,
+  otherAgentSkillMenu,
   providerSkillInstructions,
-  dedupeProviderSkillsByName,
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
-  isProviderSkillUserInvocable,
-  providerSkillSearchText,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -81,7 +81,9 @@ import { mSource, msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import { serverEnvironment } from "../../state/server";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   useComposerPathSearch,
   useComposerPullRequestSearch,
@@ -333,10 +335,14 @@ export function useComposerCommandMenu({
   linkedEnvironments = NO_LINKED_ENVIRONMENTS,
   currentThreadId = null,
   projectCwd,
+  projectId = null,
   pullRequestProjectId = null,
   pullRequestRepository = null,
   threadPullRequests,
   selectedProviderStatus,
+  serverSettings = null,
+  managedPolicy,
+  threadToolOverrides,
   hasThread,
   hasCompactableConversation,
   offersUsageLimits = false,
@@ -362,10 +368,14 @@ export function useComposerCommandMenu({
   readonly linkedEnvironments?: ReadonlyMap<EnvironmentId, string>;
   readonly currentThreadId?: ThreadId | null;
   readonly projectCwd: string | null;
+  readonly projectId?: ProjectId | null;
   readonly pullRequestProjectId?: ProjectId | null;
   readonly pullRequestRepository?: string | null;
   readonly threadPullRequests?: ReadonlyArray<ThreadPullRequestLink>;
   readonly selectedProviderStatus: ServerProvider | null;
+  readonly serverSettings?: ServerSettings | null;
+  readonly managedPolicy?: ManagedPolicySummary | undefined;
+  readonly threadToolOverrides?: ThreadToolOverrides | undefined;
   readonly hasThread: boolean;
   readonly hasCompactableConversation: boolean;
   readonly offersUsageLimits?: boolean;
@@ -407,6 +417,8 @@ export function useComposerCommandMenu({
     ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
     : [];
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const [skillSearch, setSkillSearch] = useState<OtherAgentSearch | null>(null);
   const refreshWorkspaceSnapshot = useAtomRefresh(
     environmentId && projectCwd && selectedProviderInstanceId
       ? providerWorkspaceSnapshotRefresh({
@@ -491,6 +503,27 @@ export function useComposerCommandMenu({
     query: trigger?.kind === "pull-request" ? trigger.query : null,
   });
 
+  const isColonSkillTrigger = trigger?.kind === "skill" && draftMessage[trigger.rangeStart] === ":";
+  const otherSkills =
+    isColonSkillTrigger && canReadFiles
+      ? otherAgentSkillMenu({
+          environmentId,
+          cwd: projectCwd,
+          projectId,
+          draftKey: ownerKey,
+          rangeStart: trigger.rangeStart,
+          query: trigger.query,
+          providers: modelProviders ?? [],
+          selectedInstanceId: selectedProviderInstanceId,
+          settings: serverSettings,
+          managedPolicy,
+          threadToolOverrides,
+          search: skillSearch,
+          resolve: messages,
+        })
+      : null;
+  if (skillSearch && !otherSkills?.open) setSkillSearch(null);
+
   const results = ((): ComposerCommandItem[] => {
     if (!trigger) return [];
 
@@ -563,88 +596,16 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "skill") {
-      const enabledSkills = dedupeProviderSkillsByName(
-        skills.filter(isProviderSkillUserInvocable),
-      ).filter((skill) => draftMessage[trigger.rangeStart] !== ":" || providerSkillHasFile(skill));
-      const normalizedQuery = providerSkillSearchText(
-        normalizeSearchQuery(trigger.query, { trimLeadingPattern: /^\p{Sc}+/u }),
-      );
-
-      if (!normalizedQuery) {
-        return enabledSkills.slice(0, 20).map((skill) => ({
+      const ownItems = mobileSkillMatches(skills, trigger.query, isColonSkillTrigger).map(
+        (skill) => ({
           id: `skill:${skill.name}`,
           type: "skill" as const,
           skill,
           label: skill.displayName ?? skill.name,
           description: skill.shortDescription ?? skill.description ?? "",
-        }));
-      }
-
-      const ranked: Array<{
-        item: (typeof enabledSkills)[number];
-        score: number;
-        tieBreaker: string;
-      }> = [];
-      for (const skill of enabledSkills) {
-        const displayLabel = providerSkillSearchText(skill.displayName ?? skill.name);
-        const scores = [
-          scoreQueryMatch({
-            value: providerSkillSearchText(skill.name),
-            query: normalizedQuery,
-            exactBase: 0,
-            prefixBase: 2,
-            boundaryBase: 4,
-            includesBase: 6,
-            fuzzyBase: 100,
-            boundaryMarkers: ["-", "_", "/"],
-          }),
-          scoreQueryMatch({
-            value: displayLabel,
-            query: normalizedQuery,
-            exactBase: 1,
-            prefixBase: 3,
-            boundaryBase: 5,
-            includesBase: 7,
-            fuzzyBase: 110,
-          }),
-          scoreQueryMatch({
-            value: providerSkillSearchText(skill.shortDescription),
-            query: normalizedQuery,
-            exactBase: 20,
-            prefixBase: 22,
-            boundaryBase: 24,
-            includesBase: 26,
-          }),
-          scoreQueryMatch({
-            value: providerSkillSearchText(skill.description),
-            query: normalizedQuery,
-            exactBase: 30,
-            prefixBase: 32,
-            boundaryBase: 34,
-            includesBase: 36,
-          }),
-        ].filter((score): score is number => score !== null);
-
-        if (scores.length > 0) {
-          insertRankedSearchResult(
-            ranked,
-            {
-              item: skill,
-              score: Math.min(...scores),
-              tieBreaker: `${displayLabel}\u0000${skill.name}`,
-            },
-            20,
-          );
-        }
-      }
-
-      return ranked.map(({ item: skill }) => ({
-        id: `skill:${skill.name}`,
-        type: "skill" as const,
-        skill,
-        label: skill.displayName ?? skill.name,
-        description: skill.shortDescription ?? skill.description ?? "",
-      }));
+        }),
+      );
+      return otherSkills ? [...ownItems, ...otherSkills.items] : ownItems;
     }
 
     if (trigger.kind === "path") {
@@ -722,6 +683,7 @@ export function useComposerCommandMenu({
       workspaceKey: string;
       prompt: string;
       trigger: ComposerTrigger;
+      sourceKey?: string | undefined;
       instructions: string | null;
     }) => {
       if (
@@ -731,6 +693,13 @@ export function useComposerCommandMenu({
         getComposerDraftSnapshot(input.ownerKey).text !== input.prompt ||
         selection.start !== input.trigger.rangeEnd ||
         selection.end !== input.trigger.rangeEnd
+      )
+        return;
+      if (
+        input.sourceKey !== undefined &&
+        (!environmentId ||
+          !readEnvironmentScope(environmentId, AuthFilesystemReadScope) ||
+          !hasOtherAgentSkill(otherSkills, input.sourceKey))
       )
         return;
       if (input.instructions === null) {
@@ -787,11 +756,40 @@ export function useComposerCommandMenu({
       )
         return;
     }
-    if (item.type === "skill" && text[active.rangeStart] === ":") {
-      if (!environmentId || !projectCwd || !ownerKey) return;
+    if (item.type === "other-agent-search") {
+      if (
+        environmentId &&
+        text[active.rangeStart] === ":" &&
+        readEnvironmentScope(environmentId, AuthFilesystemReadScope)
+      )
+        scanOtherAgentSkills(
+          appAtomRegistry,
+          serverEnvironment.refreshProviders,
+          otherSkills,
+          item,
+          setSkillSearch,
+        );
+      return;
+    }
+    if (item.type === "other-agent-skill" && text[active.rangeStart] !== ":") return;
+    if (
+      (item.type === "other-agent-skill" || item.type === "skill") &&
+      text[active.rangeStart] === ":"
+    ) {
+      const other = item.type === "other-agent-skill" ? item : undefined;
+      if (
+        !environmentId ||
+        !projectCwd ||
+        !ownerKey ||
+        (other &&
+          (!readEnvironmentScope(environmentId, AuthFilesystemReadScope) ||
+            !hasOtherAgentSkill(otherSkills, other.sourceKey)))
+      )
+        return;
       if (appAtomRegistry.get(composerContextImportsAtom)[ownerKey]) return;
       const operation = startComposerDraftOperation(ownerKey);
       const skillTrigger = active;
+      const filePath = item.type === "other-agent-skill" ? item.relativePath : item.skill.path;
       setComposerContextImporting(ownerKey, true);
       void settleAsyncResult(() =>
         Effect.runPromiseExit(
@@ -799,7 +797,7 @@ export function useComposerCommandMenu({
             appAtomRegistry,
             projectEnvironment.readFile({
               environmentId,
-              input: { cwd: projectCwd, relativePath: item.skill.path },
+              input: { cwd: projectCwd, relativePath: filePath },
             }),
             { refresh: true },
           ).pipe(Effect.timeout("15 seconds")),
@@ -813,8 +811,11 @@ export function useComposerCommandMenu({
             workspaceKey: `${environmentId}:${projectCwd}`,
             prompt: text,
             trigger: skillTrigger,
+            sourceKey: other?.sourceKey,
             instructions:
-              result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+              result._tag === "Success"
+                ? providerSkillInstructions(result.value, other?.relativePath)
+                : null,
           });
         })
         .finally(() => {
@@ -984,14 +985,24 @@ export function useComposerCommandMenu({
     trigger,
     items,
     skills,
+    otherAgentSkillsNotice: otherSkills?.open
+      ? gt`Text only · scripts and assets stay in the source folder`
+      : null,
+    otherAgentSkillsStatus: otherSkills?.scanning ? gt`Searching other agents…` : null,
     isLoading:
-      trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
+      trigger?.kind === "pull-request"
+        ? pullRequestSearch.isPending
+        : trigger?.kind === "skill"
+          ? otherSkills?.scanning === true
+          : pathSearch.isPending,
     error:
       trigger?.kind === "pull-request"
         ? pullRequestProjectId === null || pullRequestRepository === null
           ? gt`Pull requests are unavailable for this project.`
           : pullRequestSearch.error
-        : null,
+        : otherSkills?.open && !otherSkills.scanning
+          ? gt`No matching project skills reported by other agents.`
+          : null,
     onSelect,
   };
 }

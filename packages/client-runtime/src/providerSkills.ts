@@ -1,6 +1,12 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  isManagedDriverAllowed,
+  type ManagedPolicySummary,
+} from "@t3tools/contracts/managedPolicy";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
@@ -9,18 +15,42 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts/server";
-import * as Atom from "effect/reactivity/Atom";
-
-import { deadlineStore } from "./clock.ts";
+import { resolveReportedProviderEnabled, type ServerSettings } from "@t3tools/contracts/settings";
+import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
+import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import {
+  isAbsolutePath,
+  isHostPath,
+  isWindowsAbsolutePath,
+  workspaceRelativeFilePath,
+} from "@t3tools/shared/path";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { type M, msg } from "gt-i18n";
+import {
+  insertRankedSearchResult,
+  normalizeSearchQuery,
+  scoreQueryMatch,
+} from "@t3tools/shared/searchRanking";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+
+import { deadlineStore, toServerClock } from "./clock.ts";
 import { getProviderClient } from "./providerClients.ts";
 import type { RetainedSkillMentions } from "./state/environmentServers.ts";
+import { resolveProviderInstanceDisplayName } from "./state/providerInstanceDisplay.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
 
 export function providerSkillInstructions(
-  file: Pick<ProjectReadFileResult, "contents" | "exists" | "truncated">,
+  file: Pick<ProjectReadFileResult, "contents" | "exists" | "truncated" | "readOnly"> & {
+    readonly relativePath?: string;
+  },
+  expectedPath?: string,
 ): string | null {
   if (file.exists === false || file.truncated) return null;
+  // Workspace-relative reads mark symlinks resolving outside the checkout as readOnly.
+  if (expectedPath !== undefined && (file.readOnly || file.relativePath !== expectedPath))
+    return null;
   return maskMarkdownFrontmatter(file.contents).trim() || null;
 }
 
@@ -477,4 +507,288 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
     target: ProviderWorkspaceSnapshotRefreshTarget,
   ): Atom.Atom<ProviderWorkspaceSnapshotRefreshState> =>
     family({ environmentId: target.environmentId, instanceId: target.instanceId, cwd: target.cwd });
+}
+
+function skillScore(skill: ServerProviderSkill, label: string, query: string) {
+  const match = (value: string | undefined, base: number, fuzzyBase?: number) =>
+    scoreQueryMatch({
+      value: providerSkillSearchText(value),
+      query,
+      exactBase: base,
+      prefixBase: base + 2,
+      boundaryBase: base + 4,
+      includesBase: base + 6,
+      ...(fuzzyBase === undefined ? {} : { fuzzyBase }),
+      ...(base === 0 ? { boundaryMarkers: ["-", "_", "/"] } : {}),
+    }) ?? Infinity;
+  return Math.min(
+    match(skill.name, 0, 100),
+    match(label, 1, 110),
+    match(skill.shortDescription, 20),
+    match(skill.description, 30),
+  );
+}
+
+function skillQuery(query: string) {
+  return providerSkillSearchText(normalizeSearchQuery(query, { trimLeadingPattern: /^\p{Sc}+/u }));
+}
+
+const SKILL_RESULT_LIMIT = 20;
+
+export function mobileSkillMatches(
+  skills: ServerProvider["skills"],
+  query: string,
+  expand: boolean,
+) {
+  const enabled = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable)).filter(
+    (skill) => !expand || providerSkillHasFile(skill),
+  );
+  const term = skillQuery(query);
+  if (!term) return enabled.slice(0, SKILL_RESULT_LIMIT);
+  const ranked: Array<{ item: ServerProviderSkill; score: number; tieBreaker: string }> = [];
+  for (const skill of enabled) {
+    const label = providerSkillSearchText(skill.displayName ?? skill.name);
+    const score = skillScore(skill, label, term);
+    if (score !== Infinity) {
+      insertRankedSearchResult(
+        ranked,
+        { item: skill, score, tieBreaker: `${label}\u0000${skill.name}` },
+        SKILL_RESULT_LIMIT,
+      );
+    }
+  }
+  return ranked.map(({ item }) => item);
+}
+
+export interface OtherAgentSearch {
+  readonly key: string;
+  readonly openedAt: number;
+  readonly pending: readonly ProviderInstanceId[];
+}
+
+export type OtherAgentItem = {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+} & (
+  | {
+      readonly type: "other-agent-search";
+      readonly retry?: ProviderInstanceId;
+    }
+  | {
+      readonly type: "other-agent-skill";
+      readonly relativePath: string;
+      readonly providersLabel: string;
+      readonly sourceKey: string;
+    }
+);
+
+function projectSkillPath(skill: ServerProviderSkill, cwd: string) {
+  const source = resolveProviderSkillSourceKind(skill);
+  if (source !== "project" && source !== "repo") return null;
+  const path = isAbsolutePath(skill.path) ? workspaceRelativeFilePath(skill.path, cwd) : skill.path;
+  if (!path || path.startsWith("\\")) return null;
+  // A relative read must stay relative after removing dot segments, including on a remote Windows host.
+  const parts = (isWindowsAbsolutePath(cwd) ? path.replaceAll("\\", "/") : path).split("/");
+  const relative = parts.filter((part) => part && part !== ".").join("/");
+  if (
+    !relative ||
+    parts.includes("..") ||
+    isHostPath(relative) ||
+    /[:\\]/.test(relative) ||
+    /^\.(?:agents|codex)\/plugins\//.test(relative)
+  )
+    return null;
+  return relative;
+}
+
+function currentSkillSnapshot(provider: ServerProvider, cwd: string, openedAt: number) {
+  const snapshot = resolveProviderWorkspaceSnapshot(provider, cwd);
+  return snapshot &&
+    snapshot.fallbackCwd === undefined &&
+    !isProviderWorkspaceSnapshotPending(snapshot) &&
+    isProviderWorkspaceSnapshotCurrent(snapshot, openedAt)
+    ? snapshot
+    : undefined;
+}
+
+export function otherAgentSkillMenu(input: {
+  readonly environmentId: EnvironmentId | null;
+  readonly cwd: string | null;
+  readonly projectId: ProjectId | null;
+  readonly draftKey: string | null;
+  readonly rangeStart: number;
+  readonly query: string;
+  readonly providers: readonly ServerProvider[];
+  readonly selectedInstanceId: ProviderInstanceId | undefined;
+  readonly settings: ServerSettings | null;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
+  readonly threadToolOverrides: ThreadToolOverrides | undefined;
+  readonly search: OtherAgentSearch | null;
+  readonly resolve: M;
+}) {
+  const { environmentId, cwd, projectId, draftKey, selectedInstanceId, settings, search, resolve } =
+    input;
+  if (!environmentId || !cwd || !projectId || !draftKey || !selectedInstanceId || !settings)
+    return null;
+  const sources = input.providers.filter(
+    (provider) =>
+      provider.instanceId !== selectedInstanceId &&
+      provider.enabled &&
+      provider.installed &&
+      isProviderAvailable(provider) &&
+      provider.status !== "disabled" &&
+      provider.status !== "error" &&
+      provider.auth.status !== "unauthenticated" &&
+      isManagedDriverAllowed(input.managedPolicy, provider.driver) &&
+      resolveReportedProviderEnabled(settings, projectId, provider),
+  );
+  if (!sources.length) return null;
+
+  const key = JSON.stringify([
+    environmentId,
+    projectId,
+    cwd,
+    draftKey,
+    selectedInstanceId,
+    input.rangeStart,
+  ]);
+  const context = { key, environmentId, cwd, sources };
+  if (search?.key !== key) {
+    const open: OtherAgentItem = {
+      type: "other-agent-search",
+      id: "other-agent-skills:open",
+      label: resolve(msg("From other agents")),
+      description: resolve(msg("Search this checkout for project skills")),
+    };
+    return { ...context, open: false, scanning: false, items: [open] as OtherAgentItem[] };
+  }
+  const actions: OtherAgentItem[] = [];
+  const grouped = new Map<
+    string,
+    { skill: ServerProviderSkill; relativePath: string; names: string[]; revisions: string[] }
+  >();
+  const pathKey = (path: string) => (isWindowsAbsolutePath(cwd) ? path.toLowerCase() : path);
+  const current = input.providers.find((provider) => provider.instanceId === selectedInstanceId);
+  const own = new Set<string>();
+  if (current) {
+    for (const skill of resolveProviderSkillsForCwd(current, cwd)) {
+      const path = projectSkillPath(skill, cwd);
+      if (path && isProviderSkillUserInvocable(skill)) own.add(pathKey(path));
+    }
+  }
+  const disabled = applyThreadToolOverrides(
+    resolveProjectSettings(settings, projectId).settings,
+    input.threadToolOverrides,
+  ).disabledSkills;
+  for (const provider of sources) {
+    const snapshot = currentSkillSnapshot(provider, cwd, search.openedAt);
+    if (!snapshot) {
+      if (!search.pending.includes(provider.instanceId)) {
+        actions.push({
+          type: "other-agent-search",
+          retry: provider.instanceId,
+          id: `other-skill-retry:${provider.instanceId}`,
+          label: resolveProviderInstanceDisplayName(provider),
+          description: resolve(msg({ context: "skill scan state" })`Unknown`),
+        });
+      }
+      continue;
+    }
+    const name = resolveProviderInstanceDisplayName(provider);
+    for (const skill of snapshot.skills) {
+      if (!isProviderSkillUserInvocable(skill) || isSkillDisabled(disabled, skill.name)) continue;
+      const relativePath = projectSkillPath(skill, cwd);
+      if (!relativePath) continue;
+      const id = pathKey(relativePath);
+      if (own.has(id)) continue;
+      let group = grouped.get(id);
+      if (!group) {
+        group = { skill, relativePath, names: [], revisions: [] };
+        grouped.set(id, group);
+      }
+      if (!group.names.includes(name)) group.names.push(name);
+      group.revisions.push(JSON.stringify([provider.instanceId, snapshot.checkedAt, skill.name]));
+    }
+  }
+  const query = skillQuery(input.query);
+  const ranked: Array<{ item: OtherAgentItem; score: number; tieBreaker: string }> = [];
+  for (const { skill, relativePath, names, revisions } of grouped.values()) {
+    const label = formatProviderSkillDisplayName(skill);
+    const providersLabel = names.join(", ");
+    const description = `${providersLabel} · ${relativePath}`;
+    const score = query ? skillScore(skill, label, query) : 0;
+    if (score === Infinity && !providerSkillSearchText(description).includes(query)) continue;
+    const item: OtherAgentItem = {
+      type: "other-agent-skill",
+      id: `other-skill:${relativePath}`,
+      label,
+      description,
+      relativePath,
+      providersLabel,
+      sourceKey: JSON.stringify([key, relativePath, revisions]),
+    };
+    insertRankedSearchResult(
+      ranked,
+      { item, score, tieBreaker: `${label}\u0000${relativePath}` },
+      SKILL_RESULT_LIMIT,
+    );
+  }
+  return {
+    ...context,
+    open: true,
+    scanning: search.pending.length > 0,
+    items: [...ranked.map(({ item }) => item), ...actions],
+  };
+}
+
+export type OtherAgentSkillMenu = ReturnType<typeof otherAgentSkillMenu>;
+
+export function scanOtherAgentSkills(
+  registry: AtomRegistry.AtomRegistry,
+  refresh: Parameters<
+    typeof createProviderWorkspaceSnapshotRefreshAtomFamily
+  >[0]["refreshProviders"],
+  menu: OtherAgentSkillMenu,
+  action: Extract<OtherAgentItem, { type: "other-agent-search" }>,
+  setSearch: (update: (previous: OtherAgentSearch | null) => OtherAgentSearch | null) => void,
+) {
+  if (!menu || !menu.items.includes(action)) return;
+  const { key, environmentId, cwd } = menu;
+  // Check age once per explicit search, so typing cannot expire the results under the cursor.
+  // oxlint-disable-next-line effecttsgo/global-date -- synchronous menu action
+  const openedAt = toServerClock(environmentId, Date.now());
+  const pending = action.retry
+    ? [action.retry]
+    : menu.sources
+        .filter((provider) => !currentSkillSnapshot(provider, cwd, openedAt))
+        .map((provider) => provider.instanceId);
+  setSearch((previous) =>
+    previous?.key === key
+      ? { ...previous, pending: [...previous.pending, ...pending] }
+      : { key, openedAt, pending },
+  );
+  for (const instanceId of pending) {
+    // The command coalesces concurrent scans and publishes completed snapshots in the environment.
+    void runAtomCommand(
+      registry,
+      refresh,
+      { environmentId, input: { instanceId, cwd } },
+      { reportFailure: false },
+    ).then(() =>
+      setSearch((previous) =>
+        previous?.key === key
+          ? { ...previous, pending: previous.pending.filter((id) => id !== instanceId) }
+          : previous,
+      ),
+    );
+  }
+}
+
+export function hasOtherAgentSkill(menu: OtherAgentSkillMenu, sourceKey: string) {
+  return (
+    menu?.items.some(
+      (item) => item.type === "other-agent-skill" && item.sourceKey === sourceKey,
+    ) === true
+  );
 }

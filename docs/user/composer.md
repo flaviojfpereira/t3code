@@ -171,7 +171,9 @@ If a restart interrupts `/compact` and [**Continue threads after restarts**](./u
 
 Type `/` for commands or `$` for skills from the selected environment and provider.
 
-Type `:skill-name` to use the same skill picker as a text expander on web, desktop, or mobile. Choosing a local skill inserts its instructions into your draft, without the YAML metadata. Edit or remove the text before sending; the skill file stays available for reuse. Unreadable or truncated files leave your draft unchanged. Remote-only skills still use `$` invocation.
+Type `:skill-name` on web, desktop, or mobile to insert a skill’s instructions into your draft without the YAML metadata. You can edit or undo the insertion before sending. Each use reads the file again. Unreadable or truncated files leave your draft unchanged. Remote-only skills still use `$` invocation.
+
+To use a project skill from another enabled agent, choose **From other agents** to search this checkout. Check the agent and file path, then choose **Insert instructions**. Only the text is copied. Scripts and assets stay in the source folder. If a scan shows **Unknown**, choose **Retry**.
 
 - Skills also appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
 - Provider commands must start the message. `/model` and `$` skills work on any line.

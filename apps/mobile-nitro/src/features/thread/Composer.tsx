@@ -1115,12 +1115,18 @@ export const Composer = memo(function Composer(props: {
       readonly cwd: string;
       readonly text: string;
       readonly trigger: ComposerTrigger;
+      readonly stillEligible: (() => boolean) | undefined;
       readonly instructions: string | null;
     }) => void
   >(() => {});
   useLayoutEffect(() => {
-    latestSkillExpand.current = (menuTrigger, skillPath) => {
-      if (cwd === null || draftImportsPending(draftKey)) return;
+    latestSkillExpand.current = (menuTrigger, skillPath, stillEligible) => {
+      if (
+        cwd === null ||
+        draftImportsPending(draftKey) ||
+        (stillEligible && (menuTrigger !== trigger || !stillEligible()))
+      )
+        return;
       const key = draftKey;
       const text = draftRef.current;
       void trackDraftImport(key, async () => {
@@ -1137,7 +1143,11 @@ export const Composer = memo(function Composer(props: {
           cwd,
           text,
           trigger: menuTrigger,
-          instructions: result._tag === "Success" ? providerSkillInstructions(result.value) : null,
+          stillEligible,
+          instructions:
+            result._tag === "Success"
+              ? providerSkillInstructions(result.value, stillEligible ? skillPath : undefined)
+              : null,
         });
       });
     };
@@ -1149,6 +1159,7 @@ export const Composer = memo(function Composer(props: {
         draftLoaders.get(composerKey)?.selection !== selection ||
         input.key !== draftKey ||
         input.cwd !== cwd ||
+        (input.stillEligible && !input.stillEligible()) ||
         draftRef.current !== input.text ||
         range?.start !== input.trigger.rangeEnd ||
         range.end !== input.trigger.rangeEnd
@@ -1186,8 +1197,7 @@ export const Composer = memo(function Composer(props: {
     };
   });
   const [menuExpandSkill] = useState(() => {
-    const expand: ComposerSkillExpand = (menuTrigger, skillPath) =>
-      latestSkillExpand.current(menuTrigger, skillPath);
+    const expand: ComposerSkillExpand = (...args) => latestSkillExpand.current(...args);
     return expand;
   });
   const showingAudioHint = useRef(false);
